@@ -2,12 +2,20 @@
 // Full port of cameroon_pipeline.py → runs in-browser with SheetJS + PapaParse
 
 import * as XLSX from 'xlsx';
+import { applyRules, DEFAULT_RULES } from './roundingRules';
 import Papa from 'papaparse';
 import { format, addDays } from 'date-fns';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 const floorMultiple = (val, m) => Math.floor(val / m) * m;
+
+// Dynamic rounding using rules
+function roundWithRules(val, rules, maxVal = null) {
+  const activeRules = rules || DEFAULT_RULES;
+  const rounded = applyRules(val, activeRules);
+  return maxVal ? Math.min(rounded, maxVal) : rounded;
+}
 
 function roundSport(val) {
   if (val == null || isNaN(val)) return null;
@@ -55,7 +63,7 @@ function renameCols(rows, map) {
 
 // ─── Main pipeline ───────────────────────────────────────────────────────────
 
-export function runPipeline(sheets, csvRows, onProgress, threshold = 2000, maxSport = 30000, sentinelConfig = null) {
+export function runPipeline(sheets, csvRows, onProgress, threshold = 2000, maxSport = 30000, sentinelConfig = null, roundingRules = null) {
 
   onProgress?.('Loading MTD sheet…', 5);
 
@@ -218,18 +226,18 @@ export function runPipeline(sheets, csvRows, onProgress, threshold = 2000, maxSp
       amount = floorMultiple(pct / 5, 5);
     }
     if (game === 'sport bonus') {
-      amount = Math.min(roundSport(pct), maxSport);
+      amount = roundWithRules(pct, roundingRules, maxSport);
     }
     if (game === 'MIX' && offer === 'Casino bonus') {
       const half = pct / 2;
       amount = floorMultiple(half, 50);
-      Mixsport = Math.min(roundMix(half), maxSport);
+      Mixsport = roundWithRules(half, roundingRules, maxSport);
     }
     if (game === 'MIX' && offer === 'Aviator') {
       freebets = '5*';
       const half = pct / 2;
       amount = floorMultiple(half / 5, 5);
-      Mixsport = Math.min(roundMix(half), maxSport);
+      Mixsport = roundWithRules(half, roundingRules, maxSport);
     }
 
     return { ...r, offer, game, amount, freebets, Mixsport };

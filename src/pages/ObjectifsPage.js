@@ -5,6 +5,7 @@ import XLSX from 'xlsx-js-style';
 import { saveAs } from 'file-saver';
 import JSZip from 'jszip';
 import { useAppContext } from '../AppContext';
+import { saveRecap, loadRecapSaved, deleteRecap, saveListe, loadListe, deleteListe } from '../lib/savedFiles';
 
 export default function ObjectifsPage({ onNavigate }) {
   const [csvFile,     setCsvFile]     = useState(null);
@@ -25,11 +26,94 @@ export default function ObjectifsPage({ onNavigate }) {
   const [result,      setResult]      = useState(null);
 
   const { setObjectifsFiles } = useAppContext();
+
+  // ── Firebase saved files ─────────────────────────
+  const [recapSaved,  setRecapSaved]  = useState(null);
+  const [listeSaved,  setListeSaved]  = useState(null);
+  const [recapStatus, setRecapStatus] = useState('init');
+  const [listeStatus, setListeStatus] = useState('init');
+  const [recapMeta,   setRecapMeta]   = useState(null);
+  const [listeMeta,   setListeMeta]   = useState(null);
+  const recapUpRef = React.useRef();
+  const listeUpRef = React.useRef();
   const csvRef   = useRef();
   const recapRef = useRef();
   const listRef  = useRef();
 
   const log = (msg) => setLogs(p => [...p, msg]);
+
+  // ── Firebase load on mount ───────────────────────
+  React.useEffect(() => { const run = async () => {
+    // Load RECAP
+    setRecapStatus('loading');
+    const recapResult = await loadRecapSaved();
+    if (recapResult) {
+      setRecapSaved(recapResult.zoneData);
+      setRecapMeta({ ...recapResult.meta });
+      buildSuperList(recapResult.zoneData);
+      setRecapStatus('loaded');
+    } else setRecapStatus('empty');
+    // Load LISTE
+    setListeStatus('loading');
+    // Try Firebase first, fallback to localStorage
+    const listeResult = await loadListe();
+    if (listeResult) {
+      setListeSaved(listeResult.propMap);
+      setListData(listeResult.propMap);
+      setListeMeta({ ...listeResult.meta });
+      setListeStatus('loaded');
+    } else setListeStatus('empty');
+  }; run();
+  }, []); // eslint-disable-line
+
+  const saveRecapToFirebase = async (zoneData, filename) => {
+    setRecapStatus('saving');
+    try {
+      const meta = await saveRecap(zoneData, filename);
+      setRecapSaved(zoneData);
+      setRecapMeta({ ...meta, source: 'Firebase' });
+      setRecapStatus('saved');
+      setTimeout(() => setRecapStatus('loaded'), 2000);
+    } catch(e) { setRecapStatus('error'); log('Erreur sauvegarde RECAP : ' + e.message); }
+  };
+
+  const deleteRecapFromFirebase = async () => {
+    if (!window.confirm('Supprimer le RECAP sauvegardé ?')) return;
+    setRecapStatus('saving');
+    try {
+      await deleteRecap();
+      setRecapSaved(null);
+      setRecapMeta(null);
+      setSuperList(null);
+      setRecapStatus('empty');
+    } catch(e) { setRecapStatus('error'); }
+  };
+
+  const saveListeToFirebase = async (propMap, filename) => {
+    setListeStatus('saving');
+    try {
+      const meta = await saveListe(propMap, filename);
+      setListeSaved(propMap);
+      setListeMeta({ ...meta });
+      setListeStatus('saved');
+      setTimeout(() => setListeStatus('loaded'), 2000);
+    } catch(e) {
+      setListeStatus('error');
+      log('Erreur sauvegarde LISTE : ' + e.message);
+    }
+  };
+
+  const deleteListeFromStorage = async () => {
+    if (!window.confirm('Supprimer la liste des salles sauvegardée ?')) return;
+    setListeStatus('saving');
+    try {
+      await deleteListe();
+      setListeSaved(null);
+      setListData(null);
+      setListeMeta(null);
+      setListeStatus('empty');
+    } catch(e) { setListeStatus('error'); }
+  };
 
   // ── Styles ──────────────────────────────────────
   const S = {
@@ -244,7 +328,17 @@ export default function ObjectifsPage({ onNavigate }) {
       const zonesSup = supers.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
 
       log('📂 Chargement des données...');
-      const [csvLookup, zoneData] = await Promise.all([loadCSV(csvFile), loadRecap(recapFile)]);
+      // Use Firebase saved recap if no file uploaded
+      let zoneData;
+      if (recapFile) {
+        zoneData = await loadRecap(recapFile);
+      } else if (recapSaved) {
+        zoneData = recapSaved;
+        log('  ✓ RECAP chargé depuis Firebase');
+      } else {
+        throw new Error('Veuillez uploader le RECAP des salles par zone');
+      }
+      const [csvLookup] = await Promise.all([loadCSV(csvFile)]);
       const allZones = Object.keys(zoneData);
       const allRows  = allZones.flatMap(z => zoneData[z]);
       log(`\n📋 ${allZones.length} zones · ${allRows.length} salles`);
@@ -414,6 +508,117 @@ export default function ObjectifsPage({ onNavigate }) {
   return (
     <div>
       {/* Fichiers principaux */}
+      {/* ── RECAP sauvegardé Firebase ─────────── */}
+      <div className="card" style={{ marginBottom:'1.25rem' }}>
+        <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'0.75rem' }}>
+          <div>
+            <p className="section-label" style={{ margin:0 }}>RECAP DES SALLES PAR ZONE</p>
+            {recapMeta && (
+              <div style={{ fontSize:11, color:'var(--muted)', marginTop:3 }}>
+                📁 {recapMeta.filename} · {recapMeta.nbSalles} salles · sauvegardé le {recapMeta.savedAt}
+              </div>
+            )}
+          </div>
+          <div style={{ display:'flex', gap:8, alignItems:'center' }}>
+            {recapStatus==='loading' && <span style={{ fontSize:12, color:'var(--muted)' }}>⟳ Chargement...</span>}
+            {recapStatus==='saving'  && <span style={{ fontSize:12, color:'var(--accent)' }}>⟳ Sauvegarde...</span>}
+            {recapStatus==='saved'   && <span style={{ fontSize:12, color:'var(--deposit)' }}>✅ Sauvegardé !</span>}
+            {recapStatus==='error'   && <span style={{ fontSize:12, color:'var(--danger)' }}>❌ Erreur Firebase</span>}
+            {recapStatus==='loaded'  && <span style={{ fontSize:12, color:'var(--deposit)', fontWeight:600 }}>✅ Chargé depuis Firebase</span>}
+            <button onClick={() => recapUpRef.current.click()}
+              style={{ padding:'6px 14px', fontSize:12, fontWeight:600, cursor:'pointer',
+                border:'1px solid var(--border2)', borderRadius:6, background:'var(--bg3)', color:'var(--text2)' }}>
+              {recapSaved ? '🔄 Mettre à jour' : '📂 Uploader'}
+            </button>
+            {recapSaved && (
+              <button onClick={deleteRecapFromFirebase}
+                style={{ padding:'6px 12px', fontSize:12, fontWeight:600, cursor:'pointer',
+                  border:'1px solid rgba(239,68,68,0.3)', borderRadius:6, background:'var(--danger-bg)', color:'var(--danger)' }}>
+                🗑 Supprimer
+              </button>
+            )}
+            <input ref={recapUpRef} type="file" accept=".xlsx" hidden onChange={async e => {
+              const f = e.target.files[0]; if (!f) return;
+              setRecapFile(f);
+              const zd = await loadRecap(f);
+              buildSuperList(zd);
+              await saveRecapToFirebase(zd, f.name);
+              e.target.value = '';
+            }} />
+          </div>
+        </div>
+        {recapStatus==='empty' && !recapSaved && (
+          <div style={{ padding:'10px 14px', background:'var(--casino-bg)', borderRadius:6, fontSize:12, color:'var(--casino)', border:'1px solid rgba(245,158,11,0.2)' }}>
+            ⚠️ Aucun RECAP sauvegardé — uploadez le fichier pour le sauvegarder dans l'application
+          </div>
+        )}
+        {recapSaved && (
+          <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
+            {Object.entries(recapSaved).map(([zone, rows]) => (
+              <span key={zone} style={{ fontSize:11, padding:'2px 10px', borderRadius:100,
+                background:'var(--accent-dim)', color:'var(--accent)', fontWeight:600 }}>
+                {zone} · {rows.length} salles
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* ── LISTE DES SALLES sauvegardée Firebase ── */}
+      <div className="card" style={{ marginBottom:'1.25rem' }}>
+        <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'0.75rem' }}>
+          <div>
+            <p className="section-label" style={{ margin:0 }}>LISTE DES SALLES PAR PROPRIETAIRE</p>
+            {listeMeta && (
+              <div style={{ fontSize:11, color:'var(--muted)', marginTop:3 }}>
+                📁 {listeMeta.filename} · {listeMeta.nbProps} propriétaires · sauvegardé le {listeMeta.savedAt}
+              </div>
+            )}
+          </div>
+          <div style={{ display:'flex', gap:8, alignItems:'center' }}>
+            {listeStatus==='loading' && <span style={{ fontSize:12, color:'var(--muted)' }}>⟳ Chargement...</span>}
+            {listeStatus==='saving'  && <span style={{ fontSize:12, color:'var(--accent)' }}>⟳ Sauvegarde...</span>}
+            {listeStatus==='saved'   && <span style={{ fontSize:12, color:'var(--deposit)' }}>✅ Sauvegardé !</span>}
+            {listeStatus==='error'   && <span style={{ fontSize:12, color:'var(--danger)' }}>❌ Erreur Firebase</span>}
+            {listeStatus==='loaded'  && <span style={{ fontSize:12, color:'var(--deposit)', fontWeight:600 }}>✅ Chargé depuis Firebase</span>}
+            <button onClick={() => listeUpRef.current.click()}
+              style={{ padding:'6px 14px', fontSize:12, fontWeight:600, cursor:'pointer',
+                border:'1px solid var(--border2)', borderRadius:6, background:'var(--bg3)', color:'var(--text2)' }}>
+              {listeSaved ? '🔄 Mettre à jour' : '📂 Uploader'}
+            </button>
+            {listeSaved && (
+              <button onClick={deleteListeFromStorage}
+                style={{ padding:'6px 12px', fontSize:12, fontWeight:600, cursor:'pointer',
+                  border:'1px solid rgba(239,68,68,0.3)', borderRadius:6, background:'var(--danger-bg)', color:'var(--danger)' }}>
+                🗑 Supprimer
+              </button>
+            )}
+            <input ref={listeUpRef} type="file" accept=".xlsx,.xls" hidden onChange={async e => {
+              const f = e.target.files[0]; if (!f) return;
+              setListFile(f);
+              const propMap = await loadListFile(f);
+              await saveListeToFirebase(propMap, f.name);
+              e.target.value = '';
+            }} />
+          </div>
+        </div>
+        {listeStatus==='empty' && !listeSaved && (
+          <div style={{ padding:'10px 14px', background:'var(--casino-bg)', borderRadius:6, fontSize:12, color:'var(--casino)', border:'1px solid rgba(245,158,11,0.2)' }}>
+            ⚠️ Aucune liste sauvegardée — uploadez le fichier pour le sauvegarder dans l'application
+          </div>
+        )}
+        {listData && Object.keys(listData).length > 0 && (
+          <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
+            {Object.entries(listData).sort(([a],[b])=>a.localeCompare(b)).map(([prop, shops]) => (
+              <span key={prop} style={{ fontSize:11, padding:'2px 10px', borderRadius:100,
+                background:'var(--deposit-bg)', color:'var(--deposit)', fontWeight:600 }}>
+                {prop} · {shops.length}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
       <p className="section-label">Fichiers source</p>
       <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'1rem', marginBottom:'1.25rem' }}>
         {[
@@ -543,7 +748,7 @@ export default function ObjectifsPage({ onNavigate }) {
       )}
 
       {/* Bouton principal */}
-      <button onClick={runPipeline} disabled={!csvFile || !recapFile || running}
+      <button onClick={runPipeline} disabled={!csvFile || (!recapFile && !recapSaved) || running}
         className="btn primary" style={{ fontSize:14, padding:'11px 28px', marginBottom:'1.5rem' }}>
         {running ? '⟳ Génération...' : '▶  Générer tous les objectifs'}
       </button>

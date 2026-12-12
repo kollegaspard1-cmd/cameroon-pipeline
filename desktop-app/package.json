@@ -1,0 +1,41 @@
+{
+  "name": "pipeline-cm-desktop",
+  "version": "1.0.0",
+  "description": "Pipeline CM — appli Mac : lance le serveur d'automatisation bonus (bonus_server.py compilé) et affiche l'interface web (cameroon-app sur Netlify) dans une fenêtre dédiée.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --mac"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "com.supergooal.pipelinecm",
+    "productName": "Pipeline CM",
+    "files": [
+      "main.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "server-dist/bonus_server",
+        "to": "bonus_server/bonus_server"
+      }
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "category": "public.app-category.business"
+    },
+    "dmg": {
+      "sign": false
+    }
+  }
+}

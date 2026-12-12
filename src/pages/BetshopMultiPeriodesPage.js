@@ -3,6 +3,10 @@ import React, { useState, useRef } from 'react';
 import XLSX from 'xlsx-js-style';
 import { saveAs } from 'file-saver';
 import { useAppContext } from '../AppContext';
+import { loadListe } from '../lib/savedFiles';
+
+// Normalisation des noms de salle pour matcher LISTE DES SALLES PAR PROPRIETAIRE
+const nrmShop = s => String(s||'').trim().toLowerCase().replace(/\s+/g,' ');
 
 const C = {
   dark_blue:'1F3864', mid_blue:'2E75B6', green_med:'375623', green_bg:'E2EFDA',
@@ -83,13 +87,13 @@ function computeMulti(dfs, moisList) {
 }
 
 // ── Sheet: Comparatif ─────────────────────────────
-function buildComparatif(wb, moisList, data) {
+function buildComparatif(wb, moisList, data, label='CAMPRESJ') {
   const ws = {};
   const n = moisList.length;
   const totalCols = 1 + n * 3;
 
   // Title
-  sc(ws,2,1, `COMPARATIF CAMPRESJ — ${moisList[0]} → ${moisList[n-1]}`, tS(C.dark_blue));
+  sc(ws,2,1, `COMPARATIF ${label} — ${moisList[0]} → ${moisList[n-1]}`, tS(C.dark_blue));
   mg(ws,2,1,2,totalCols);
 
   // Month headers
@@ -135,10 +139,10 @@ function buildComparatif(wb, moisList, data) {
 }
 
 // ── Sheet: Évolution ──────────────────────────────
-function buildEvolution(wb, moisList, data) {
+function buildEvolution(wb, moisList, data, label='CAMPRESJ') {
   const ws = {};
   const n = moisList.length;
-  sc(ws,2,1,'ÉVOLUTION GLOBALE CAMPRESJ', tS(C.dark_blue));
+  sc(ws,2,1,`ÉVOLUTION GLOBALE ${label}`, tS(C.dark_blue));
   mg(ws,2,1,2,5);
 
   ['Mois','Tickets','Var vs M-1','Payin (FCFA)','GGR (FCFA)'].forEach((h,i) => sc(ws,4,i+1,h,hS(C.mid_blue)));
@@ -218,7 +222,7 @@ function buildTop10(wb, moisList, data) {
 }
 
 // ── Sheet: Tendances & Alertes ────────────────────
-function buildTendances(wb, moisList, data) {
+function buildTendances(wb, moisList, data, label='CAMPRESJ') {
   const ws = {};
   const n = moisList.length;
   sc(ws,2,1,'TENDANCES & ALERTES', tS(C.dark_blue));
@@ -238,7 +242,7 @@ function buildTendances(wb, moisList, data) {
     [`${isGood?'📈':'📉'} Tickets ${moisList[0]} → ${moisList[n-1]}`, `${first.toLocaleString()} → ${last.toLocaleString()}`, `${diff>=0?'+':''}${diff.toLocaleString()} tickets (${pct>0?'+':''}${pct.toFixed(1)}%)`, isGood ? C.green_bg : C.red_bg, isGood ? C.green_fg : C.red_fg],
     [`📊 Meilleur mois`, moisList[data.totals.indexOf(data.totals.reduce((a,b)=>b.Tickets>a.Tickets?b:a))], `${Math.max(...data.totals.map(t=>t.Tickets)).toLocaleString()} tickets`, C.green_bg, C.green_fg],
     [`📉 Mois le plus faible`, moisList[data.totals.indexOf(data.totals.reduce((a,b)=>b.Tickets<a.Tickets?b:a))], `${Math.min(...data.totals.map(t=>t.Tickets)).toLocaleString()} tickets`, C.red_bg, C.red_fg],
-    [`🏪 Salles suivies`, `${data.shops.length} salles CAMPRESJ`, `Sur ${n} mois`, C.light_blue, '1F3864'],
+    [`🏪 Salles suivies`, `${data.shops.length} salles ${label}`, `Sur ${n} mois`, C.light_blue, '1F3864'],
   ];
 
   items.forEach(([label,valeur,detail,bg,fg],i) => {
@@ -298,8 +302,31 @@ export default function BetshopMultiPeriodesPage({ onNavigate }) {
   const [logs, setLogs]     = useState([]);
   const [result, setResult] = useState(null);
   const fileRefs = useRef({});
+  // LISTE DES SALLES PAR PROPRIETAIRE (Firebase) — permet d'analyser n'importe quel propriétaire
+  const [propMap,      setPropMap]      = useState(null); // { proprietaire: [salles] }
+  const [propLookup,   setPropLookup]   = useState({});   // nrm(salle) -> proprietaire
+  const [listeMeta,    setListeMeta]    = useState(null);
+  const [selectedProp, setSelectedProp] = useState('CAMPRESJ');
 
   const log = (msg) => setLogs(p => [...p, msg]);
+
+  // Charger LISTE DES SALLES PAR PROPRIETAIRE depuis Firebase au montage
+  React.useEffect(() => {
+    (async () => {
+      try {
+        const res = await loadListe();
+        if (res?.propMap && Object.keys(res.propMap).length > 0) {
+          setPropMap(res.propMap);
+          setListeMeta(res.meta);
+          const plk = {};
+          Object.entries(res.propMap).forEach(([prop, shops]) => {
+            (Array.isArray(shops)?shops:[]).forEach(s => { if (s) plk[nrmShop(s)] = prop; });
+          });
+          setPropLookup(plk);
+        }
+      } catch(e) { console.warn('LISTE load error', e); }
+    })();
+  }, []); // eslint-disable-line
 
   const n = files.filter(f => f.file).length;
   const periode = n >= 2 ? detectPeriode(n, files.filter(f=>f.file).map(f=>f.mois)) : null;
@@ -336,11 +363,18 @@ export default function BetshopMultiPeriodesPage({ onNavigate }) {
       const loaded = files.filter(f => f.file && f.data);
       if (loaded.length < 2) { log('❌ Minimum 2 fichiers requis'); setRunning(false); return; }
 
-      log(`📊 Analyse ${periode}...`);
+      const hasListe = propLookup && Object.keys(propLookup).length > 0;
+      const propLabel = selectedProp || 'CAMPRESJ';
+      log(`📊 Analyse ${periode} — ${propLabel}${hasListe?' (filtre LISTE Firebase)':''}...`);
       log(`   ${loaded.length} mois : ${loaded.map(f=>f.mois).join(' → ')}`);
 
+      const filterByProp = (rows) => {
+        if (!hasListe) return rows; // repli historique : le fichier uploadé = CAMPRESJ déjà filtré
+        return rows.filter(r => propLookup[nrmShop(r['Shop']||r['Betshop name']||'')] === propLabel);
+      };
+
       const moisList = loaded.map(f => f.mois);
-      const dfs = loaded.map(f => loadCampresj(f.data, f.mois));
+      const dfs = loaded.map(f => loadCampresj(filterByProp(f.data), f.mois));
       dfs.forEach((df,i) => log(`  ✓ ${moisList[i]} : ${df.length} salles | ${df.reduce((s,r)=>s+r.Tickets,0).toLocaleString()} tickets`));
 
       log('🔢 Calcul des métriques...');
@@ -349,13 +383,13 @@ export default function BetshopMultiPeriodesPage({ onNavigate }) {
 
       log('🔨 Construction du rapport Excel...');
       const wb = XLSX.utils.book_new();
-      buildComparatif(wb, moisList, data);  log('  ✅ ① Comparatif');
-      buildEvolution(wb, moisList, data);   log('  ✅ ② Évolution');
-      buildTop10(wb, moisList, data);       log('  ✅ ③ Top 10');
-      buildTendances(wb, moisList, data);   log('  ✅ ④ Tendances & Alertes');
+      buildComparatif(wb, moisList, data, propLabel);  log('  ✅ ① Comparatif');
+      buildEvolution(wb, moisList, data, propLabel);   log('  ✅ ② Évolution');
+      buildTop10(wb, moisList, data);                  log('  ✅ ③ Top 10');
+      buildTendances(wb, moisList, data, propLabel);   log('  ✅ ④ Tendances & Alertes');
 
       const label = detectLabel(loaded.length, moisList);
-      const filename = `Analyse_CAMPRESJ_${label}.xlsx`;
+      const filename = `Analyse_${propLabel.replace(/ /g,'_')}_${label}.xlsx`;
       const blob = new Blob([XLSX.write(wb, { bookType:'xlsx', type:'array' })], {
         type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
       });
@@ -401,9 +435,22 @@ export default function BetshopMultiPeriodesPage({ onNavigate }) {
   {/* Sélection mois */}
       <p className="section-label">1. Sélectionner les mois à analyser</p>
       <div className="card" style={{ marginBottom:'1.25rem' }}>
-        <div style={{ display:'flex', alignItems:'center', gap:'1rem', marginBottom:'1rem' }}>
+        <div style={{ display:'flex', alignItems:'center', gap:'1rem', marginBottom:'1rem', flexWrap:'wrap' }}>
           <label style={{ fontSize:13, color:'var(--muted)', fontWeight:600 }}>Année :</label>
           <input value={annee} onChange={e=>setAnnee(e.target.value)} className="field-input" style={{ width:90 }} />
+          <label style={{ fontSize:13, color:'var(--muted)', fontWeight:600 }}>Propriétaire :</label>
+          {propMap ? (
+            <select value={selectedProp} onChange={e=>setSelectedProp(e.target.value)}
+              className="field-input" style={{ width:200, cursor:'pointer' }}>
+              {Object.keys(propMap).sort((a,b)=>a.localeCompare(b)).map(p => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+          ) : (
+            <span style={{ fontSize:12, padding:'6px 12px', borderRadius:6, background:'var(--casino-bg)', color:'var(--casino)' }}>
+              CAMPRESJ (fixe — LISTE Firebase non chargée)
+            </span>
+          )}
           {periode && (
             <span style={{ marginLeft:'auto', fontSize:12, fontWeight:700, padding:'4px 14px', borderRadius:100, background:'var(--accent-dim)', color:'var(--accent)' }}>
               {periode}
@@ -428,7 +475,7 @@ export default function BetshopMultiPeriodesPage({ onNavigate }) {
       {/* Upload fichiers */}
       {files.length > 0 && (
         <>
-          <p className="section-label">2. Uploader les fichiers CAMPRESJ mensuels</p>
+          <p className="section-label">2. Uploader les fichiers {selectedProp} mensuels</p>
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr 1fr', gap:'0.75rem', marginBottom:'1.25rem' }}>
             {files.map(f => (
               <div key={f.mois}

@@ -4,6 +4,10 @@ import XLSX from 'xlsx-js-style';
 import { saveAs } from 'file-saver';
 import JSZip from 'jszip';
 import { useAppContext } from '../AppContext';
+import { loadListe } from '../lib/savedFiles';
+
+// Normalisation des noms de salle pour matcher LISTE DES SALLES PAR PROPRIETAIRE
+const nrmShop = s => String(s||'').trim().toLowerCase().replace(/\s+/g,' ');
 
 // ── Palette ──────────────────────────────────────
 const C = {
@@ -492,7 +496,6 @@ function buildFileComplet(dfAll, dfCamp, label, mois, seuilP, seuilM) {
 
 // ── Main Component ────────────────────────────────
 export default function BetshopMarchesPage({ onNavigate }) {
-  const [evalFile,   setEvalFile]   = useState(null);
   const [reportFile, setReportFile] = useState(null);
   const [mois,       setMois]       = useState('AVRIL 2026');
   const [seuilPlus,  setSeuilPlus]  = useState(500);
@@ -506,14 +509,35 @@ export default function BetshopMarchesPage({ onNavigate }) {
   const [marketList,    setMarketList]    = useState(null);
   const [selectedMarket,setSelectedMarket]= useState('');
   const [marketResult,  setMarketResult]  = useState(null);
+  // LISTE DES SALLES PAR PROPRIETAIRE (Firebase) — source préférée pour le groupement par marché
+  const [propMap,    setPropMap]    = useState(null);   // { proprietaire: [salles] }
+  const [propLookup, setPropLookup] = useState({});     // nrm(salle) -> proprietaire
+  const [listeMeta,  setListeMeta]  = useState(null);
 
   const { setBetshopForMulti, retailFilter } = useAppContext();
   const retailInfo = retailFilter
     ? [retailFilter.zone, retailFilter.super, retailFilter.prop, retailFilter.city].filter(Boolean).join(' · ')
     : null;
-  const evalRef   = useRef();
   const reportRef = useRef();
   const log = (msg) => setLogs(p => [...p, msg]);
+
+  // Charger LISTE DES SALLES PAR PROPRIETAIRE depuis Firebase au montage
+  React.useEffect(() => {
+    (async () => {
+      try {
+        const res = await loadListe();
+        if (res?.propMap && Object.keys(res.propMap).length > 0) {
+          setPropMap(res.propMap);
+          setListeMeta(res.meta);
+          const plk = {};
+          Object.entries(res.propMap).forEach(([prop, shops]) => {
+            (Array.isArray(shops)?shops:[]).forEach(s => { if (s) plk[nrmShop(s)] = prop; });
+          });
+          setPropLookup(plk);
+        }
+      } catch(e) { console.warn('LISTE load error', e); }
+    })();
+  }, []); // eslint-disable-line
 
   const readXlsx = (file, sheet) => new Promise((res,rej) => {
     const reader=new FileReader();
@@ -529,17 +553,67 @@ export default function BetshopMarchesPage({ onNavigate }) {
     reader.readAsArrayBuffer(file);
   });
 
-  const buildMarketList = (evalRows, reportRows) => {
-    const campSet=new Set(evalRows.map(r=>r['Shop']||r['Betshop name']||''));
-    const markets=new Set(reportRows.map(r=>String(r['Market']||'').trim()).filter(Boolean));
+  // CAMPRESJ est un propriétaire de LISTE DES SALLES PAR PROPRIETAIRE comme un autre —
+  // plus besoin du fichier "Betshop Cameroon Evaluation.xlsx" pour déterminer ses salles.
+  const getCampSet = (reportRows) => {
+    const hasListe = propLookup && Object.keys(propLookup).length > 0;
+    if (hasListe) {
+      const campresjKey = Object.keys(propMap).find(p => nrmShop(p)==='campresj');
+      if (campresjKey) {
+        return new Set(
+          reportRows
+            .filter(r => propLookup[nrmShop(r['Shop']||r['Betshop name']||'')] === campresjKey)
+            .map(r => r['Shop']||r['Betshop name']||'')
+        );
+      }
+    }
+    return new Set();
+  };
+
+  const buildMarketList = (reportRows) => {
+    const campSet=getCampSet(reportRows);
     const list={};
-    markets.forEach(m=>{ list[m]=reportRows.filter(r=>String(r['Market']||'').trim()===m); });
-    // Add UNI subgroups
-    const uniRows=reportRows.filter(r=>String(r['Market']||'').trim()==='UNI 1l');
-    ['UNI DG','UNI SF','UNI TA'].forEach(u=>{
-      const rows=uniRows.filter(r=>String(r['Shop']||'').startsWith(u));
-      if(rows.length>0) list[u]=rows;
-    });
+    const hasListe = propLookup && Object.keys(propLookup).length > 0;
+
+    if (hasListe) {
+      // Source préférée : LISTE DES SALLES PAR PROPRIETAIRE (Firebase)
+      reportRows.forEach(r=>{
+        const shopName = r['Shop']||r['Betshop name']||'';
+        const prop = propLookup[nrmShop(shopName)];
+        if (prop) {
+          if (!list[prop]) list[prop]=[];
+          list[prop].push(r);
+        }
+      });
+      // Repli : salles absentes de LISTE -> groupées par leur colonne Market
+      const unmatched = reportRows.filter(r => !propLookup[nrmShop(r['Shop']||r['Betshop name']||'')]);
+      if (unmatched.length>0) {
+        const marketsFallback=new Set(unmatched.map(r=>String(r['Market']||'').trim()).filter(Boolean));
+        marketsFallback.forEach(m=>{
+          const rows=unmatched.filter(r=>String(r['Market']||'').trim()===m);
+          list[m]=(list[m]||[]).concat(rows);
+        });
+      }
+      // Sous-groupes UNI : répartis à l'intérieur des salles du propriétaire UNIVERSEL
+      const uniOwnerKey = Object.keys(list).find(k => nrmShop(k)==='universel');
+      if (uniOwnerKey) {
+        const uniRows = list[uniOwnerKey];
+        ['UNI DG','UNI SF','UNI TA'].forEach(u=>{
+          const rows=uniRows.filter(r=>String(r['Shop']||'').startsWith(u));
+          if(rows.length>0) list[u]=rows;
+        });
+      }
+    } else {
+      // Repli historique : colonne Market du rapport (LISTE Firebase non chargée)
+      const markets=new Set(reportRows.map(r=>String(r['Market']||'').trim()).filter(Boolean));
+      markets.forEach(m=>{ list[m]=reportRows.filter(r=>String(r['Market']||'').trim()===m); });
+      const uniRows=reportRows.filter(r=>String(r['Market']||'').trim()==='UNI 1l');
+      ['UNI DG','UNI SF','UNI TA'].forEach(u=>{
+        const rows=uniRows.filter(r=>String(r['Shop']||'').startsWith(u));
+        if(rows.length>0) list[u]=rows;
+      });
+    }
+
     list['CAMPRESJ']=reportRows.filter(r=>campSet.has(r['Shop']||r['Betshop name']||''));
     list['Global']=reportRows;
     setMarketList(list);
@@ -548,16 +622,13 @@ export default function BetshopMarchesPage({ onNavigate }) {
 
   // Run single market pipeline
   const runMarketPipeline = async () => {
-    if(!selectedMarket||!marketList||!evalFile||!reportFile) return;
+    if(!selectedMarket||!marketList||!reportFile) return;
     setMarketResult(null);
     try {
       const moisUp=mois.toUpperCase();
       log(`\n📁 Génération ${selectedMarket}...`);
-      const [evalRows, reportRows] = await Promise.all([
-        readXlsx(evalFile,'CAMPRESJ'),
-        readXlsx(reportFile,'Sheet1'),
-      ]);
-      const campSet=new Set(evalRows.map(r=>r['Shop']||r['Betshop name']||''));
+      const reportRows = await readXlsx(reportFile,'Sheet1');
+      const campSet=getCampSet(reportRows);
       const rows=marketList[selectedMarket];
       const df=prepDf(rows);
 
@@ -583,14 +654,12 @@ export default function BetshopMarchesPage({ onNavigate }) {
   const runPipeline = async () => {
     setRunning(true); setLogs([]); setResult(null);
     try {
-      log('📂 Chargement des fichiers...');
-      const [evalRows, reportRows] = await Promise.all([
-        readXlsx(evalFile,'CAMPRESJ'),
-        readXlsx(reportFile,'Sheet1'),
-      ]);
-      buildMarketList(evalRows,reportRows);
-      const campSet2=new Set(evalRows.map(r=>r['Shop']||r['Betshop name']||''));
-      log(`  ✓ Eval CAMPRESJ : ${campSet2.size} salles`);
+      log('📂 Chargement du fichier...');
+      const reportRows = await readXlsx(reportFile,'Sheet1');
+      buildMarketList(reportRows);
+      const campSet2=getCampSet(reportRows);
+      if (campSet2.size===0) log('  ⚠️ CAMPRESJ : 0 salles — vérifier que LISTE Firebase contient bien un propriétaire "CAMPRESJ"');
+      else log(`  ✓ CAMPRESJ (via LISTE Firebase) : ${campSet2.size} salles`);
       log(`  ✓ Report : ${reportRows.length} salles`);
 
       const df_all=prepDf(reportRows);
@@ -611,11 +680,18 @@ export default function BetshopMarchesPage({ onNavigate }) {
       zip.file(`Betshop_CAMPRESJ_${moisSafe}.xlsx`,XLSX.write(wbCamp,{bookType:'xlsx',type:'array'}));
       log(`  ✅ CAMPRESJ (${df_camp_all.length} salles) — 6 onglets`);
 
-      // Marchés standards (6 onglets chacun)
-      log('🗺️  Génération par marché...');
-      const marchesList=marches.split(',').map(m=>m.trim()).filter(Boolean);
+      // Marchés (6 onglets chacun) — LISTE Firebase en priorité, repli sur la liste manuelle
+      const hasListe = propLookup && Object.keys(propLookup).length > 0;
+      log(hasListe
+        ? `🗺️  Génération par marché (LISTE Firebase · ${Object.keys(propMap||{}).length} propriétaires)...`
+        : '🗺️  Génération par marché (liste manuelle — LISTE Firebase non chargée)...');
+      const marchesList = hasListe
+        ? Object.keys(propMap).filter(p => nrmShop(p)!=='campresj')
+        : marches.split(',').map(m=>m.trim()).filter(Boolean);
       for(const market of marchesList){
-        const df_m=prepDf(reportRows.filter(r=>String(r['Market']||'').trim()===market));
+        const df_m = hasListe
+          ? prepDf(reportRows.filter(r => propLookup[nrmShop(r['Shop']||r['Betshop name']||'')]===market))
+          : prepDf(reportRows.filter(r=>String(r['Market']||'').trim()===market));
         if(df_m.length===0){log(`  ⚠️ ${market} : 0 salles`);continue;}
         const wb_m=buildFileMarche(df_m,market,moisUp,seuilPlus,seuilMoins);
         zip.file(`Betshop_${market.replace(/ /g,'_')}_${moisSafe}.xlsx`,XLSX.write(wb_m,{bookType:'xlsx',type:'array'}));
@@ -624,8 +700,17 @@ export default function BetshopMarchesPage({ onNavigate }) {
 
       // Sous-groupes UNI (6 onglets chacun)
       log('🏢 Génération UNI...');
-      const df_uni_all=prepDf(reportRows.filter(r=>String(r['Market']||'').trim()==='UNI 1l'));
-      const uniList=uniGroupes.split(',').map(u=>u.trim()).filter(Boolean);
+      let df_uni_all, uniList;
+      if (hasListe) {
+        const universelKey = Object.keys(propMap).find(p => nrmShop(p)==='universel');
+        df_uni_all = universelKey
+          ? prepDf(reportRows.filter(r => propLookup[nrmShop(r['Shop']||r['Betshop name']||'')]===universelKey))
+          : [];
+        uniList = ['UNI DG','UNI SF','UNI TA'];
+      } else {
+        df_uni_all=prepDf(reportRows.filter(r=>String(r['Market']||'').trim()==='UNI 1l'));
+        uniList=uniGroupes.split(',').map(u=>u.trim()).filter(Boolean);
+      }
       for(const uni of uniList){
         const df_u=df_uni_all.filter(r=>String(r.Shop||'').startsWith(uni));
         if(df_u.length===0){log(`  ⚠️ ${uni} : 0 salles`);continue;}
@@ -657,35 +742,28 @@ export default function BetshopMarchesPage({ onNavigate }) {
           <span style={{ color:'var(--muted)', fontSize:10 }}>· {retailFilter.month}</span>
         </div>
       )}
-      {/* Uploads */}
-      <p className="section-label">Fichiers source</p>
-      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'1rem',marginBottom:'1.25rem'}}>
-        {[
-          {label:'Betshop Cameroon Evaluation.xlsx',sub:'Onglet CAMPRESJ',ref:evalRef,setter:setEvalFile,file:evalFile,icon:'📊'},
-          {label:'Betshop report Cameroon.xlsx',sub:'Onglet Sheet1 — données complètes',ref:reportRef,setter:setReportFile,file:reportFile,icon:'📋'},
-        ].map(({label,sub,ref,setter,file,icon})=>(
-          <div key={label} className={`drop-zone ${file?'has-file':''}`}
-            onClick={()=>ref.current.click()}
-            onDragOver={e=>e.preventDefault()}
-            onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files[0];setter(f);}}>
-            <input ref={ref} type="file" accept=".xlsx,.xls" hidden onChange={async e=>{
-              const f=e.target.files[0]; setter(f);
-              if(evalFile||reportFile){
-                try{
-                  const [ev,rep]=await Promise.all([
-                    readXlsx(evalFile||f,'CAMPRESJ'),
-                    readXlsx(reportFile||f,'Sheet1'),
-                  ]);
-                  buildMarketList(ev,rep);
-                }catch(err){}
-              }
-            }}/>
-            <div className="drop-icon">{icon}</div>
-            <div className="drop-label">{label}</div>
-            <div className="drop-sub">{sub}</div>
-            {file&&<div className="file-chip">✓ {file.name}</div>}
-          </div>
-        ))}
+      {/* Upload */}
+      <p className="section-label">Fichier source</p>
+      <div style={{marginBottom:'1.25rem'}}>
+        <div className={`drop-zone ${reportFile?'has-file':''}`}
+          onClick={()=>reportRef.current.click()}
+          onDragOver={e=>e.preventDefault()}
+          onDrop={async e=>{
+            e.preventDefault();
+            const f=e.dataTransfer.files[0]; if(!f) return;
+            setReportFile(f);
+            try{ buildMarketList(await readXlsx(f,'Sheet1')); }catch(err){}
+          }}>
+          <input ref={reportRef} type="file" accept=".xlsx,.xls" hidden onChange={async e=>{
+            const f=e.target.files[0]; if(!f) return;
+            setReportFile(f);
+            try{ buildMarketList(await readXlsx(f,'Sheet1')); }catch(err){}
+          }}/>
+          <div className="drop-icon">📋</div>
+          <div className="drop-label">Betshop report Cameroon.xlsx</div>
+          <div className="drop-sub">Onglet Sheet1 — données complètes (CAMPRESJ est désormais déterminé via LISTE Firebase)</div>
+          {reportFile&&<div className="file-chip">✓ {reportFile.name}</div>}
+        </div>
       </div>
 
       {/* Paramètres */}
@@ -705,13 +783,21 @@ export default function BetshopMarchesPage({ onNavigate }) {
             <input type="number" value={seuilMoins} onChange={e=>setSeuilMoins(Number(e.target.value))} className="field-input"/>
           </label>
         </div>
+        <div style={{marginBottom:'1rem', padding:'8px 12px', borderRadius:6, fontSize:12,
+          background: propMap ? 'var(--deposit-bg)' : 'var(--casino-bg)',
+          color: propMap ? 'var(--deposit)' : 'var(--casino)',
+          border: `1px solid ${propMap ? 'rgba(16,185,129,0.25)' : 'rgba(245,158,11,0.25)'}`}}>
+          {propMap
+            ? <>✅ Marchés chargés depuis LISTE DES SALLES PAR PROPRIÉTAIRE (Firebase) — {Object.keys(propMap).length} propriétaires{listeMeta?.savedAt?` · maj ${listeMeta.savedAt}`:''}</>
+            : <>⚠️ LISTE Firebase non chargée — utilisation de la liste manuelle ci-dessous (uploadez LISTE via Campresj/Objectifs pour l'activer)</>}
+        </div>
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'1rem'}}>
           <label style={{display:'flex',flexDirection:'column',gap:5}}>
-            <span style={{fontSize:12,color:'var(--muted)',fontWeight:600}}>Marchés standard (séparés par virgule)</span>
+            <span style={{fontSize:12,color:'var(--muted)',fontWeight:600}}>Marchés standard — secours si LISTE absente (séparés par virgule)</span>
             <input value={marches} onChange={e=>setMarches(e.target.value)} className="field-input" style={{width:'100%'}}/>
           </label>
           <label style={{display:'flex',flexDirection:'column',gap:5}}>
-            <span style={{fontSize:12,color:'var(--muted)',fontWeight:600}}>Sous-groupes UNI (séparés par virgule)</span>
+            <span style={{fontSize:12,color:'var(--muted)',fontWeight:600}}>Sous-groupes UNI — secours si LISTE absente (séparés par virgule)</span>
             <input value={uniGroupes} onChange={e=>setUniGroupes(e.target.value)} className="field-input" style={{width:'100%'}}/>
           </label>
         </div>
@@ -733,7 +819,7 @@ export default function BetshopMarchesPage({ onNavigate }) {
               </select>
             </label>
             <button onClick={runMarketPipeline}
-              disabled={!selectedMarket||!evalFile||!reportFile}
+              disabled={!selectedMarket||!reportFile}
               className="btn primary" style={{padding:'9px 20px',whiteSpace:'nowrap'}}>
               ▶  Générer {selectedMarket||'marché'}
             </button>
@@ -750,7 +836,7 @@ export default function BetshopMarchesPage({ onNavigate }) {
         </div>
       )}
 
-      <button className="btn primary" disabled={!evalFile||!reportFile||running}
+      <button className="btn primary" disabled={!reportFile||running}
         onClick={runPipeline} style={{fontSize:14,padding:'11px 28px',marginBottom:'1.5rem'}}>
         {running?'⟳ Génération...':'▶  Générer tous les marchés'}
       </button>

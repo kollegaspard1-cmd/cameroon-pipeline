@@ -1,3 +1,13 @@
 node_modules/
 .cache/
 node_modules/.cache/
+
+# Desktop app (Electron) build output — régénéré localement, jamais versionné
+desktop-app/build/
+desktop-app/dist/
+desktop-app/server-dist/
+desktop-app/bonus_server.spec
+
+# macOS
+.DS_Store
+**/.DS_Store

@@ -8,6 +8,9 @@ import JSZip from 'jszip';
 import { useAppContext } from '../AppContext';
 import { saveRecap, loadRecapSaved, deleteRecap, saveListe, loadListe, deleteListe } from '../lib/savedFiles';
 
+const MOIS_FR = ['JANVIER','FEVRIER','MARS','AVRIL','MAI','JUIN',
+  'JUILLET','AOUT','SEPTEMBRE','OCTOBRE','NOVEMBRE','DECEMBRE'];
+
 export default function CampresjPage() {
   // ── RECAP partagé ────────────────────────────────
   const [recapSaved,   setRecapSaved]   = useState(null);
@@ -28,8 +31,8 @@ export default function CampresjPage() {
   const [propResult,   setPropResult]   = useState(null);
   const [selectedSupObj, setSelectedSupObj] = useState('');
   const [supResultObj, setSupResultObj] = useState(null);
-  const [mois,         setMois]         = useState('MAI');
-  const [annee,        setAnnee]        = useState(2026);
+  const [mois,         setMois]         = useState(() => MOIS_FR[new Date().getMonth()]);
+  const [annee,        setAnnee]        = useState(() => new Date().getFullYear());
   const [taux,         setTaux]         = useState(15);
   const [supers,       setSupers]       = useState('YAOUNDE,DOUALA,OUEST');
   const [runningObj,   setRunningObj]   = useState(false);

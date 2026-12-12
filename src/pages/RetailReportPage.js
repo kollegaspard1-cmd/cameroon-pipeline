@@ -26,15 +26,6 @@ function fmt(v) {
 function fmtEUR(v) {
   return '€'+(v||0).toFixed(2);
 }
-function pctBadge(prev, curr) {
-  if (!prev || prev === 0) return '';
-  const p = ((curr - prev) / prev) * 100;
-  const color = p >= 0 ? 'var(--deposit)' : 'var(--danger)';
-  return `<span style="font-size:10px;padding:1px 5px;border-radius:4px;
-    background:${p>=0?'var(--deposit-bg)':'var(--danger-bg)'};color:${color};
-    margin-left:4px;">${p>=0?'+':''}${p.toFixed(1)}%</span>`;
-}
-
 function extractParts(betshopName) {
   const parts = (betshopName || '').split('.');
   return {
@@ -358,7 +349,7 @@ export default function RetailReportPage() {
   const [loadedFiles, setLoadedFiles] = useState([]); // noms des fichiers chargés
   const [store,       setStore]       = useState(null); // aggregated data
   const [loading,     setLoading]     = useState(false);
-  const { setRetailFilter, setNavigateTo } = useAppContext();
+  const { setRetailFilter } = useAppContext();
   const [country, setCountry] = useState('');
   const [month,   setMonth]   = useState('');
   const [selectedMkt, setSelectedMkt] = useState(null);
@@ -1175,7 +1166,7 @@ export default function RetailReportPage() {
                 <tbody>${rows2}</tbody>
                 <tfoot><tr><td>TOTAL</td><td>${row.shifts}</td><td>${row.payin_count.toLocaleString('fr-FR')}</td><td>${row.payin_money.toLocaleString('fr-FR')}</td><td>${row.paid_out.toLocaleString('fr-FR')}</td><td>${(row.balance||0).toLocaleString('fr-FR')}</td></tr></tfoot>
                 </table>
-                <script>window.onload=()=>window.print();<\/script></body></html>`);
+                <script>window.onload=()=>window.print();</script></body></html>`);
               win.document.close();
             }} style={{
               fontSize:11, padding:'4px 10px', borderRadius:6, border:'none', cursor:'pointer',
@@ -1391,7 +1382,7 @@ export default function RetailReportPage() {
                 <tbody>${rows2}</tbody>
                 <tfoot><tr><td>TOTAL</td><td>${row.shopCount}</td><td>${row.payin_count.toLocaleString('fr-FR')}</td><td style="color:green">€${row.dep_eur.toFixed(2)}</td><td style="color:#dc2626">€${row.wd_eur.toFixed(2)}</td><td style="color:${totNet>=0?'green':'#dc2626'}">${totNet>=0?'+':''}€${totNet.toFixed(2)}</td></tr></tfoot>
                 </table>
-                <script>window.onload=()=>window.print();<\/script></body></html>`);
+                <script>window.onload=()=>window.print();</script></body></html>`);
               win.document.close();
             }} style={{
               fontSize:11, padding:'4px 10px', borderRadius:6, border:'none', cursor:'pointer',
@@ -2438,7 +2429,7 @@ Net: €${net.toFixed(2)}`}
                         <body>
                         <h3>${cmpEntity} · ${kCfg.label} · ${sorted.map(s=>s.name).join(', ')}</h3>
                         ${svgData.replace(/var\(--\w[\w-]*\)/g,'#64748b').replace(/var\(--border\)/g,'#e2e8f0').replace(/var\(--muted\)/g,'#94a3b8').replace(/var\(--bg2\)/g,'#fff').replace(/var\(--text\)/g,'#1e293b')}
-                        <script>window.onload=()=>{window.print();}<\/script>
+                        <script>window.onload=()=>{window.print();}</script>
                         </body></html>`);
                       win.document.close();
                     };

@@ -4,10 +4,11 @@ import XLSX from 'xlsx-js-style';
 import { saveAs } from 'file-saver';
 import JSZip from 'jszip';
 import { useAppContext } from '../AppContext';
+import { loadRecapSaved, saveRecap, deleteRecap } from '../lib/savedFiles';
 
 export default function RapportsPage({ onNavigate }) {
-  const [betshopFile, setBetshopFile] = useState(null);
-  const [objectifsFile, setObjectifsFile] = useState(null);
+  const [reportFile,  setReportFile]  = useState(null);
+  // objectifsFile supprimé — objectif = LY+15% depuis rapport betshop
   const [recapFile, setRecapFile]     = useState(null);
   const [mois, setMois]               = useState('MARS 2026');
   const [running, setRunning]         = useState(false);
@@ -17,11 +18,27 @@ export default function RapportsPage({ onNavigate }) {
   const [selectedSup, setSelectedSup] = useState('');
   const [supResult,   setSupResult]   = useState(null);
   const { objectifsFiles, sharedRecap, sharedRecapName } = useAppContext();
-  const betRef  = useRef();
+  const [recapSaved,  setRecapSaved]  = useState(null);
+  const [recapMeta,   setRecapMeta]   = useState(null);
+  const [recapStatus, setRecapStatus] = useState('init');
+  const reportRef = useRef();
   const objRef  = useRef();
   const recRef  = useRef();
 
-  // Pre-load shared RECAP from Objectifs
+  // Load RECAP from Firebase/localStorage on mount
+  React.useEffect(() => {
+    setRecapStatus('loading');
+    loadRecapSaved().then(result => {
+      if (result) {
+        setRecapSaved(result.zoneData);
+        setRecapMeta(result.meta);
+        buildSuperList(result.zoneData);
+        setRecapStatus('loaded');
+      } else setRecapStatus('empty');
+    }).catch(() => setRecapStatus('empty'));
+  }, []); // eslint-disable-line
+
+  // Pre-load shared RECAP from Objectifs context
   React.useEffect(() => {
     if (sharedRecap && !recapFile) {
       setRecapFile(sharedRecap);
@@ -189,26 +206,24 @@ export default function RapportsPage({ onNavigate }) {
   });
 
   // ── Build master ────────────────────────────────
-  const buildMaster = (recap, betRows, objRows) => {
+  const buildMaster = (recap, betRows) => {
     const betMap = {}; betRows.forEach(r => { betMap[r._k] = r; });
-    const objMap = {};
-    objRows.forEach(r => {
-      objMap[r._k] = r;
-      if (r._k2 && !objMap[r._k2]) objMap[r._k2] = r;
-    });
     const out = {};
     Object.entries(recap).forEach(([ville, rows]) => {
       out[ville] = rows.map(r => {
-        const b = betMap[r._k] || {};
-        const o = objMap[r._k] || {};
+        // Normalise champs quelle que soit la source (Excel ou Firebase)
+        const rn = Array.isArray(r)
+          ? { ZONES:r[0]||'', SUPER:r[1]||'', SALLES:r[2]||'', NOMS_TECH:r[3]||'', _k:(r[3]||r[2]||'').toUpperCase().replace(/ /g,'') }
+          : { ZONES:r.ZONES||r.ZONE||r.z||'', SUPER:r.SUPER||r.sup||'', SALLES:r.SALLES||r.SALLE||r.sd||'', NOMS_TECH:r.NOMS_TECH||r.NOM_TECH||r.st||'', _k:r._k||(r.NOMS_TECH||r.NOM_TECH||r.st||'').toUpperCase().replace(/ /g,'') };
+        const b = betMap[rn._k] || {};
         const mtd = b.Tickets_MTD || 0;
-        const obj = o.Tickets_Obj || 0;
+        const obj = b['Bet ticket LY +15 %'] || b['Bet Ticket LY +15%'] || b['Bet Ticket LM +15%'] || 0;
         const diff = mtd - obj;
         const pct  = obj > 0 ? (diff / obj) * 100 : null;
         let statut = '❌ Non atteint';
         if (pct !== null && pct >= 15) statut = '🏆 Obj+15%';
         else if (pct !== null && pct >= 0) statut = '✅ Atteint';
-        return { ...r, Tickets_MTD: mtd, Payin_MTD: b.Payin_MTD||0, GGR_MTD: b.GGR_MTD||0, Tickets_Obj: obj, Diff: diff, Pct: pct, Statut: statut };
+        return { ...rn, Tickets_MTD: mtd, Payin_MTD: b.Payin_MTD||0, GGR_MTD: b.GGR_MTD||0, Tickets_Obj: obj, Diff: diff, Pct: pct, Statut: statut };
       });
     });
     return out;
@@ -218,7 +233,7 @@ export default function RapportsPage({ onNavigate }) {
   const makeSupers = (dfV) => {
     const supMap = {};
     dfV.forEach(r => {
-      const supKey = (r.SUPER||'').trim().replace(/\s+/g,' ');
+      const supKey = (r.SUPER||r.sup||'').trim().replace(/\s+/g,' ');
       if (!supMap[supKey]) supMap[supKey] = [];
       supMap[supKey].push({...r, SUPER: supKey});
     });
@@ -231,7 +246,7 @@ export default function RapportsPage({ onNavigate }) {
         mtd: rows.reduce((s,r) => s + r.Tickets_MTD, 0),
         obj: rows.reduce((s,r) => s + r.Tickets_Obj, 0),
         ggr: rows.reduce((s,r) => s + r.GGR_MTD, 0),
-        rows: rows.map(r => ({ zone: r.ZONES, salle: r.SALLES, tech: r.NOMS_TECH, mtd: r.Tickets_MTD, obj: r.Tickets_Obj, diff: r.Diff, pct: r.Pct, ggr: r.GGR_MTD, statut: r.Statut }))
+        rows: rows.map(r => ({ zone: r.ZONE||r.ZONES, salle: r.SALLE||r.SALLES, tech: r.NOM_TECH||r.NOMS_TECH, mtd: r.Tickets_MTD, obj: r.Tickets_Obj, diff: r.Diff, pct: r.Pct, ggr: r.GGR_MTD, statut: r.Statut }))
       };
     });
     return supers.sort((a,b) => {
@@ -297,8 +312,8 @@ export default function RapportsPage({ onNavigate }) {
         const dfc = (r.Diff||0) >= 0 ? C.OKF : C.KOF;
         const pfc = (r.Pct === null || r.Pct < 0) ? C.KOF : C.OKF;
         sc(ws,R,1,r.ZONES,  false,9,'555555',bg,'left');
-        sc(ws,R,2,r.SUPER,  false,9,'000000',bg,'left');
-        sc(ws,R,3,r.SALLES, false,9,'000000',bg,'left');
+        sc(ws,R,2,r.SUPER||r.sup||'',  false,9,'000000',bg,'left');
+        sc(ws,R,3,r.SALLE||r.SALLES||'', false,9,'000000',bg,'left');
         sc(ws,R,4,r.NOMS_TECH,false,9,'000000',bg,'left');
         sc(ws,R,5,r.Tickets_MTD,true,10,'000000',bg,'right');
         sc(ws,R,6,r.Tickets_Obj,false,10,'000000',bg,'right');
@@ -414,7 +429,16 @@ export default function RapportsPage({ onNavigate }) {
     const superMap = {};
     Object.entries(recapData).forEach(([ville, rows]) => {
       rows.forEach(r => {
-        const key = (r.SUPER||'').trim().replace(/\s+/g,' ');
+        // Handle both formats: array [z,sup,sd,st] and object {SUPER,ZONE,SALLE,NOM_TECH}
+        let key, zone, salle, nomTech;
+        if (Array.isArray(r)) {
+          zone = r[0]; key = (r[1]||'').trim().replace(/\s+/g,' ');
+          salle = r[2]; nomTech = r[3];
+          r = { ZONE: zone, SUPER: key, SALLE: salle, NOM_TECH: nomTech };
+        } else {
+          key = (r.SUPER||r.sup||'').trim().replace(/\s+/g,' ');
+          if (!r.SUPER && r.sup) r = { ZONE: r.z||r.ZONE, SUPER: r.sup, SALLE: r.sd||r.SALLE, NOM_TECH: r.st||r.NOM_TECH };
+        }
         if (!key) return;
         if (!superMap[key]) superMap[key] = { ville, rows: [] };
         superMap[key].rows.push(r);
@@ -425,22 +449,90 @@ export default function RapportsPage({ onNavigate }) {
   };
 
   // ── Pipeline par super ────────────────────────────
+
+  const loadBetshopReport = (file) => new Promise((res, rej) => {
+    const reader = new FileReader();
+    reader.onload = e => {
+      try {
+        const wb   = XLSX.read(e.target.result, {type:'array'});
+        const ws   = wb.Sheets['Sheet1'] || wb.Sheets[wb.SheetNames[0]];
+        const raw  = XLSX.utils.sheet_to_json(ws, {header:1, defval:''});
+        const hdrs = raw[0].map(v => String(v).trim());
+        const si   = hdrs.findIndex(h => h === 'Shop');
+        const mi   = hdrs.findIndex(h => h === 'Market');
+        const t    = hdrs.findIndex(h => h === 'Bet tickets MTD');
+        const tl   = hdrs.findIndex(h => h === 'Bet tickets LM');
+        const ty   = hdrs.findIndex(h => h === 'Bet tickets LY');
+        const t15l = hdrs.findIndex(h => h === 'Bet Ticket LM +15%');
+        const t15y = hdrs.findIndex(h => h.includes('LY +15'));
+        const p    = hdrs.findIndex(h => h === 'Payin Bet MTD');
+        const pl   = hdrs.findIndex(h => h === 'Payin Bet LM');
+        const py   = hdrs.findIndex(h => h === 'Payin Bet LY');
+        const g    = hdrs.findIndex(h => h === 'GGR Bet MTD');
+        const gl   = hdrs.findIndex(h => h === 'GGR Bet LM');
+        const gy   = hdrs.findIndex(h => h === 'GGR Bet LY');
+        if (si < 0) throw new Error('Colonne Shop introuvable');
+        const rows = [];
+        for (let i = 1; i < raw.length; i++) {
+          const r = raw[i];
+          const shop = String(r[si]||'').trim();
+          if (!shop) continue;
+          rows.push({
+            _k: shop.toUpperCase().replace(/ /g,''),
+            Shop: shop, Market: String(r[mi]||'').trim(),
+            Tickets_MTD: Number(r[t])||0,
+            Payin_MTD:   Number(r[p])||0,
+            GGR_MTD:     Number(r[g])||0,
+            'Bet tickets MTD': Number(r[t])||0,
+            'Bet tickets LM':  Number(r[tl])||0,
+            'Bet tickets LY':  Number(r[ty])||0,
+            'Bet Ticket LM +15%':  Number(r[t15l])||0,
+            'Bet ticket LY +15 %': Number(r[t15y])||0,
+            'Payin Bet MTD': Number(r[p])||0,
+            'Payin Bet LM':  Number(r[pl])||0,
+            'Payin Bet LY':  Number(r[py])||0,
+            'GGR Bet MTD':   Number(r[g])||0,
+            'GGR Bet LM':    Number(r[gl])||0,
+            'GGR Bet LY':    Number(r[gy])||0,
+          });
+        }
+        log('  Rapport Betshop : ' + rows.length + ' salles');
+        res(rows);
+      } catch(err) { rej(err); }
+    };
+    reader.onerror = rej;
+    reader.readAsArrayBuffer(file);
+  });
+
   const runSuperPipeline = async () => {
-    if (!selectedSup || !superList || !betshopFile || !objectifsFile || !recapFile) return;
+    if (!selectedSup || !superList || !reportFile || (!recapFile && !recapSaved)) return;
     setSupResult(null);
     try {
       const moisUp = mois.toUpperCase();
       log(`\n👤 Génération réalisation Super : ${selectedSup}...`);
-      const [betRows, objRows, recap] = await Promise.all([
-        loadBetshop(betshopFile),
-        loadObjectifs(objectifsFile),
-        loadRecap(recapFile),
-      ]);
+      let betRows;
+      if (reportFile) {
+        betRows = await loadBetshopReport(reportFile);
+      } else if (reportFile) {
+        log('  Extraction CAMPRESJ depuis rapport brut...');
+        betRows = await loadBetshopReport(reportFile);
+      } else {
+        throw new Error('Veuillez uploader le fichier Betshop ou le rapport brut');
+      }
+      let recap;
+      if (recapFile) {
+        recap = await loadRecap(recapFile);
+      } else if (recapSaved) {
+        recap = recapSaved;
+        log('  RECAP charge depuis la sauvegarde');
+      } else {
+        throw new Error('Veuillez uploader le RECAP');
+      }
 
       const supData = superList[selectedSup];
       const ville   = supData.ville;
 
-      const master = buildMaster(recap, betRows, objRows);
+      const master = buildMaster(recap, betRows);
       const vRows  = master[ville] || [];
       const supRows = vRows.filter(r => (r.SUPER||'').trim().replace(/\s+/g,' ') === selectedSup);
 
@@ -470,15 +562,23 @@ export default function RapportsPage({ onNavigate }) {
     try {
       const moisUp = mois.toUpperCase();
       log('📂 Chargement des données...');
-      const [betRows, objRows, recap] = await Promise.all([
-        loadBetshop(betshopFile),
-        loadObjectifs(objectifsFile),
-        loadRecap(recapFile),
-      ]);
+      let recap;
+      if (recapFile) {
+        const [betRows2, objRows2, recap2] = await Promise.all([
+          loadBetshopReport(reportFile), loadRecap(recapFile),
+        ]);
+        recap = recap2;
+      } else if (recapSaved) {
+        recap = recapSaved;
+        log('  ✓ RECAP chargé depuis la sauvegarde');
+      } else {
+        throw new Error('Veuillez uploader le RECAP des salles par zone');
+      }
+      const [betRows, objRows] = await Promise.all([loadBetshopReport(reportFile)]);
       buildSuperList(recap);
       const villes = Object.keys(recap);
       log(`  Villes détectées : ${villes.join(', ')}`);
-      const master = buildMaster(recap, betRows, objRows);
+      const master = buildMaster(recap, betRows);
       const zip = new JSZip();
 
       // Fichier par ville
@@ -517,6 +617,45 @@ export default function RapportsPage({ onNavigate }) {
     <div>
       <p className="section-label">Réalisation vs Objectif</p>
 
+      {/* RECAP sauvegardé Firebase */}
+      <div className="card" style={{ marginBottom:'1.25rem' }}>
+        <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between' }}>
+          <div>
+            <p className="section-label" style={{ margin:0 }}>RECAP DES SALLES PAR ZONE</p>
+            {recapMeta && (
+              <div style={{ fontSize:11, color:'var(--muted)', marginTop:3 }}>
+                📁 {recapMeta.filename} · {recapMeta.nbSalles} salles · {recapMeta.savedAt}
+              </div>
+            )}
+          </div>
+          <div style={{ display:'flex', gap:8, alignItems:'center' }}>
+            {recapStatus==='loading' && <span style={{ fontSize:12, color:'var(--muted)' }}>⟳ Chargement...</span>}
+            {recapStatus==='loaded'  && <span style={{ fontSize:12, color:'var(--deposit)', fontWeight:600 }}>✅ Chargé depuis la sauvegarde</span>}
+            {recapStatus==='empty'   && <span style={{ fontSize:12, color:'var(--casino)' }}>⚠️ Aucun RECAP sauvegardé</span>}
+            {recapSaved && (
+              <button onClick={async () => {
+                if (!window.confirm('Supprimer le RECAP sauvegardé ?')) return;
+                await deleteRecap();
+                setRecapSaved(null); setRecapMeta(null); setSuperList(null); setRecapStatus('empty');
+              }} style={{ padding:'5px 10px', fontSize:11, fontWeight:600, cursor:'pointer',
+                border:'1px solid rgba(239,68,68,0.3)', borderRadius:6, background:'var(--danger-bg)', color:'var(--danger)' }}>
+                🗑 Supprimer
+              </button>
+            )}
+          </div>
+        </div>
+        {recapSaved && (
+          <div style={{ display:'flex', flexWrap:'wrap', gap:6, marginTop:'0.75rem' }}>
+            {Object.entries(recapSaved).map(([zone, rows]) => (
+              <span key={zone} style={{ fontSize:11, padding:'2px 10px', borderRadius:100,
+                background:'var(--accent-dim)', color:'var(--accent)', fontWeight:600 }}>
+                {zone} · {rows.length} salles
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Jumelage A: Objectifs → Réalisation */}
       {objectifsFiles && objectifsFiles.length > 0 && (
         <div style={{ background:'var(--accent-dim)', border:'1px solid var(--accent)', borderRadius:'var(--radius)', padding:'12px 16px', marginBottom:'1.25rem' }}>
@@ -547,11 +686,27 @@ export default function RapportsPage({ onNavigate }) {
         </div>
       )}
 
+      {/* Rapport Betshop brut optionnel */}
+      <div className="card" style={{ marginBottom:'1.25rem', borderColor: reportFile ? 'var(--deposit)' : 'var(--border)' }}>
+        <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'0.5rem' }}>
+          <p className="section-label" style={{ margin:0 }}>RAPPORT BETSHOP BRUT <span style={{ color:'var(--muted)', fontWeight:400 }}>(optionnel)</span></p>
+          {reportFile && <button onClick={() => setReportFile(null)} style={{ padding:'4px 10px', fontSize:11, cursor:'pointer', border:'1px solid rgba(239,68,68,0.3)', borderRadius:6, background:'var(--danger-bg)', color:'var(--danger)' }}>✕ Retirer</button>}
+        </div>
+        <div onClick={() => reportRef.current.click()} onDragOver={e => e.preventDefault()}
+          onDrop={e => { e.preventDefault(); setReportFile(e.dataTransfer.files[0]); }}
+          className={'drop-zone' + (reportFile ? ' has-file' : '')} style={{ padding:'1rem' }}>
+          <input ref={reportRef} type="file" accept=".xlsx,.xls" hidden onChange={e => setReportFile(e.target.files[0])} />
+          <div className="drop-icon">📋</div>
+          <div className="drop-label">Betshop_report_Cameroon_YYYY-MM.xlsx</div>
+          <div className="drop-sub">Colonnes : Market, Shop, Bet tickets MTD, Payin Bet MTD, GGR Bet MTD, LM, LY</div>
+          {reportFile && <div className="file-chip">✓ {reportFile.name}</div>}
+        </div>
+        {reportFile && !reportFile && <div style={{ marginTop:'0.5rem', fontSize:11, color:'var(--deposit)', fontWeight:600 }}>✅ Données CAMPRESJ extraites automatiquement</div>}
+      </div>
+
       {/* Upload 3 fichiers */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem', marginBottom: '1.5rem' }}>
         {[
-          { label: 'Betshop_CAMPRESJ.xlsx', sub: 'Colonnes MTD : Tickets · Payin · GGR', ref: betRef, setter: setBetshopFile, file: betshopFile },
-          { label: 'OBJECTIFS_CAMPRESJ.xlsx', sub: 'Colonne : Tickets Objectif', ref: objRef, setter: setObjectifsFile, file: objectifsFile },
           { label: 'RECAP_DES_SALLES.xlsx', sub: 'Feuilles par ville · Zones · Supers', ref: recRef, setter: setRecapFile, file: recapFile },
         ].map(({ label, sub, ref, setter, file }) => (
           <div key={label}
@@ -584,7 +739,7 @@ export default function RapportsPage({ onNavigate }) {
               </select>
             </label>
             <button onClick={runSuperPipeline}
-              disabled={!selectedSup || !betshopFile || !objectifsFile || !recapFile}
+              disabled={!selectedSup || !reportFile || (!recapFile && !recapSaved)}
               className="btn primary" style={{ padding:'9px 20px', whiteSpace:'nowrap' }}>
               ▶  Réalisation {selectedSup || 'super'}
             </button>
@@ -609,7 +764,7 @@ export default function RapportsPage({ onNavigate }) {
         </label>
       </div>
 
-      <button onClick={runPipeline} disabled={!betshopFile || !objectifsFile || !recapFile || running}
+      <button onClick={runPipeline} disabled={!reportFile || (!recapFile && !recapSaved) || running}
         className="btn primary" style={{ fontSize: 14, padding: '11px 28px', marginBottom: '1.5rem' }}>
         {running ? '⏳ Génération...' : '▶ Générer les rapports'}
       </button>

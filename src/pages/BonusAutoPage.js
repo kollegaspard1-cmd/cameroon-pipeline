@@ -1,8 +1,222 @@
 // src/pages/BonusAutoPage.js
 // Envoi automatique des bonus via le serveur local Playwright
 import React, { useState, useRef, useEffect } from 'react';
+import * as XLSX from 'xlsx';
+import { saveAs } from 'file-saver';
 
 const SERVER = "http://localhost:5001";
+
+// ── Rapport des comptes refusés en Bulk ("undesirable user type") ───────────
+function RejectedReport({ rejected }) {
+  const [openingIdx, setOpeningIdx] = useState(null);
+  const [job, setJob] = useState(null); // { jobId, index, total, results, logs, done }
+  const [jobStarting, setJobStarting] = useState(false);
+  const jobPollRef = useRef(null);
+  if (!rejected || rejected.length === 0) return null;
+  const showType = rejected.some(r => r.btype);
+
+  const openSingleBonus = async (r, idx) => {
+    setOpeningIdx(idx);
+    try {
+      const res = await fetch(`${SERVER}/open-single-bonus`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          account_id: r.account_id, amount: r.amount, btype: r.btype, label: r.label,
+        }),
+      });
+      if (res.status === 404) {
+        alert("❌ Route /open-single-bonus introuvable sur le serveur local.\n\n" +
+              "bonus_server.py tourne encore avec l'ancienne version — arrête-le " +
+              "(Ctrl+C dans le Terminal) puis relance : python3 bonus_server.py");
+      } else {
+        const d = await res.json();
+        if (!d.ok) alert('❌ ' + (d.msg || "Impossible d'ouvrir Single Bonus"));
+      }
+    } catch (e) {
+      alert('❌ Serveur local inaccessible : ' + e.message);
+    }
+    setOpeningIdx(null);
+  };
+
+  // ── Automatisation COMPLÈTE pour PLUSIEURS comptes ────────────────────────
+  // Remplit ET clique Send pour chaque compte, à la suite, dans le même onglet.
+  // Le serveur SAUTE automatiquement (sans cliquer Send) tout compte dont le
+  // formulaire ne se relit pas tel qu'attendu (Account ID ou Amount) — ces
+  // comptes-là restent à traiter manuellement via « Ouvrir ».
+  const pollJob = (jobId) => {
+    jobPollRef.current = setInterval(async () => {
+      try {
+        const r = await fetch(`${SERVER}/single-bonus-auto/${jobId}`);
+        const d = await r.json();
+        if (!d.ok) return;
+        setJob({ jobId, index: d.index, total: d.total, results: d.results, logs: d.logs, done: d.done });
+        if (d.done) clearInterval(jobPollRef.current);
+      } catch {}
+    }, 1000);
+  };
+
+  const startAutoSend = async () => {
+    if (!window.confirm(
+      `Envoyer automatiquement les ${rejected.length} bonus Single Bonus listés ci-dessous ?\n\n` +
+      `Chaque compte sera rempli ET envoyé (clic Send) sans confirmation manuelle, sauf si son ` +
+      `formulaire ne se vérifie pas correctement (il sera alors sauté).`
+    )) return;
+    setJobStarting(true);
+    try {
+      const accounts = rejected.map(r => ({
+        account_id: r.account_id, amount: r.amount, btype: r.btype, label: r.label,
+      }));
+      const res = await fetch(`${SERVER}/single-bonus-auto/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accounts }),
+      });
+      if (res.status === 404) {
+        alert("❌ Route /single-bonus-auto introuvable sur le serveur local.\n\n" +
+              "bonus_server.py tourne encore avec l'ancienne version — arrête-le " +
+              "(Ctrl+C dans le Terminal) puis relance : python3 bonus_server.py");
+      } else {
+        const d = await res.json();
+        if (d.ok) {
+          setJob({ jobId: d.job_id, index: 0, total: d.total, results: [], logs: [], done: false });
+          pollJob(d.job_id);
+        } else {
+          alert('❌ ' + (d.msg || "Impossible de démarrer l'automatisation"));
+        }
+      }
+    } catch (e) {
+      alert('❌ Serveur local inaccessible : ' + e.message);
+    }
+    setJobStarting(false);
+  };
+
+  const stopAutoSend = async () => {
+    if (!job) return;
+    try { await fetch(`${SERVER}/single-bonus-auto/${job.jobId}/stop`, { method: 'POST' }); } catch {}
+  };
+
+  const exportXlsx = () => {
+    const rows = rejected.map((r, i) => ({
+      '#': i + 1,
+      ...(showType ? { 'Type bonus': `${r.btype || ''}${r.label ? ' ' + r.label : ''}` } : {}),
+      'Account ID': r.account_id,
+      'Montant': r.amount || '',
+      'Devise': 'XAF',
+    }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Comptes refusés');
+    const blob = new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })],
+      { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    saveAs(blob, `Comptes_Refuses_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  return (
+    <div style={{
+      marginTop: 10, background: 'rgba(251,191,36,.08)', border: '1px solid #FBBF24',
+      borderRadius: 8, padding: '10px 12px',
+    }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 700, color: '#FBBF24' }}>
+          ⚠️ {rejected.length} compte{rejected.length > 1 ? 's' : ''} refusé{rejected.length > 1 ? 's' : ''} du bulk — à renvoyer en Single Bonus
+        </span>
+        <div style={{ display: 'flex', gap: 6 }}>
+          {rejected.length > 1 && (
+            <button onClick={startAutoSend} disabled={jobStarting || (job && !job.done)} style={{
+              fontSize: 10, padding: '4px 10px', borderRadius: 5, border: 'none',
+              cursor: (jobStarting || (job && !job.done)) ? 'wait' : 'pointer',
+              background: '#60A5FA', color: '#fff', fontWeight: 700,
+            }}>{jobStarting ? '⏳' : `🤖 Automatiser (${rejected.length})`}</button>
+          )}
+          <button onClick={exportXlsx} style={{
+            fontSize: 10, padding: '4px 10px', borderRadius: 5, border: 'none', cursor: 'pointer',
+            background: '#FBBF24', color: '#000', fontWeight: 700,
+          }}>📊 Export Excel</button>
+        </div>
+      </div>
+      <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 4 }}>
+        « Ouvrir » navigue vers Single Bonus dans le même onglet Chrome et pré-remplit Account ID,
+        Montant, Currency et Dates (Template inclus pour les bonus Sport) — l'envoi reste manuel.
+        {rejected.length > 1 && ' « Automatiser » remplit ET envoie chaque compte à la suite — ' +
+          'seuls les comptes dont le formulaire ne se vérifie pas correctement sont sautés.'}
+      </div>
+      {job && (
+        <div style={{
+          marginBottom: 8, background: 'rgba(96,165,250,.1)', border: '1px solid #60A5FA',
+          borderRadius: 8, padding: '8px 10px',
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <span style={{ fontSize: 11, color: '#60A5FA', fontWeight: 700 }}>
+              {job.done
+                ? `🤖 Terminé — ${job.results.filter(r => r.result === 'sent').length}/${job.total} envoyés`
+                : `🤖 Envoi automatique : compte ${job.index + 1}/${job.total}…`}
+            </span>
+            {!job.done && (
+              <button onClick={stopAutoSend} style={{
+                fontSize: 10, padding: '4px 10px', borderRadius: 5, border: '1px solid #F87171',
+                cursor: 'pointer', background: 'transparent', color: '#F87171', fontWeight: 700,
+              }}>⏹ Arrêter</button>
+            )}
+          </div>
+          {job.results.length > 0 && (
+            <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {job.results.map((r, i) => (
+                <div key={i} style={{ fontSize: 10, fontFamily: 'monospace', display: 'flex', gap: 6 }}>
+                  <span>{r.result === 'sent' ? '✅' : r.result === 'skipped' ? '⏭️' : '❌'}</span>
+                  <span>{r.account_id}</span>
+                  <span style={{ color: 'var(--muted)' }}>{r.amount || '—'} XAF</span>
+                  {r.result !== 'sent' && (
+                    <span style={{ color: '#F87171' }}>
+                      {r.result === 'skipped' ? 'sauté — à envoyer avec « Ouvrir »' : 'erreur — à vérifier'}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {job.logs.length > 0 && (
+            <div style={{
+              marginTop: 6, background: 'var(--bg2)', borderRadius: 6,
+              padding: '6px 10px', maxHeight: 120, overflowY: 'auto',
+            }}>
+              {job.logs.map((l, i) => <LogLine key={i} entry={l} />)}
+            </div>
+          )}
+        </div>
+      )}
+      <div style={{ maxHeight: 160, overflowY: 'auto' }}>
+        <table style={{ width: '100%', fontSize: 11, borderCollapse: 'collapse' }}>
+          <thead>
+            <tr style={{ color: 'var(--muted)', textAlign: 'left' }}>
+              <th style={{ padding: '2px 6px' }}>Account ID</th>
+              <th style={{ padding: '2px 6px' }}>Montant</th>
+              {showType && <th style={{ padding: '2px 6px' }}>Bonus</th>}
+              <th style={{ padding: '2px 6px' }}></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rejected.map((r, i) => (
+              <tr key={i} style={{ borderTop: '1px solid var(--border)' }}>
+                <td style={{ padding: '2px 6px', fontFamily: 'monospace' }}>{r.account_id}</td>
+                <td style={{ padding: '2px 6px' }}>{r.amount || '—'}</td>
+                {showType && <td style={{ padding: '2px 6px' }}>{r.btype || ''}{r.label ? ` ${r.label}` : ''}</td>}
+                <td style={{ padding: '2px 6px', textAlign: 'right' }}>
+                  <button onClick={() => openSingleBonus(r, i)}
+                    disabled={openingIdx === i || (job && !job.done)} style={{
+                    fontSize: 10, padding: '2px 8px', borderRadius: 4, border: '1px solid #FBBF24',
+                    background: 'transparent', color: '#FBBF24', fontWeight: 700,
+                    cursor: (openingIdx === i || (job && !job.done)) ? 'wait' : 'pointer',
+                    opacity: (job && !job.done) ? 0.5 : 1,
+                  }}>{openingIdx === i ? '⏳' : '🔗 Ouvrir'}</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
 
 const BONUS_TYPES = [
   { id: 'casino',   label: '🎰 Casino',   desc: 'casino_bonus_cm.csv',         color: '#818CF8' },
@@ -26,6 +240,7 @@ function SportBonusSection({ serverOk, onFilesLoaded, initialFiles }) {
   const [files, setFiles] = useState(initialFiles && initialFiles.length > 0 ? initialFiles : []);
   const [status, setStatus] = useState('idle'); // idle | running | done | error
   const [logs,   setLogs]   = useState([]);
+  const [rejected, setRejected] = useState([]);
   const fileRef = useRef();
   const pollRef = useRef(null);
 
@@ -35,6 +250,7 @@ function SportBonusSection({ serverOk, onFilesLoaded, initialFiles }) {
         const r = await fetch(`${SERVER}/task/${tid}`);
         const data = await r.json();
         setLogs([...data.logs]);
+        setRejected(data.rejected || []);
         if (data.done) {
           clearInterval(pollRef.current);
           setStatus(data.status === 'done' ? 'done' : 'error');
@@ -46,6 +262,7 @@ function SportBonusSection({ serverOk, onFilesLoaded, initialFiles }) {
   const sendSport = async (f) => {
     setStatus('running');
     setLogs([]);
+    setRejected([]);
     try {
       const r = await fetch(`${SERVER}/send/sport`, {
         method: 'POST',
@@ -64,6 +281,7 @@ function SportBonusSection({ serverOk, onFilesLoaded, initialFiles }) {
     clearInterval(pollRef.current);
     setStatus('idle');
     setLogs([]);
+    setRejected([]);
   };
 
   const addFile = (f) => {
@@ -176,6 +394,7 @@ function SportBonusSection({ serverOk, onFilesLoaded, initialFiles }) {
                   {logs.map((l, i) => <LogLine key={i} entry={l}/>)}
                 </div>
               )}
+              {status === 'done' && <RejectedReport rejected={rejected}/>}
               {status === 'done' && (
                 <div style={{ display:'flex', gap:6, marginTop:6 }}>
                   <button onClick={() => { setStatus('idle'); setLogs([]); }} style={{
@@ -224,8 +443,9 @@ function BonusCard({ type, onFileLoaded, initialFile }) {
   const initPreview = initialFile ? initialFile.split('\n').filter(l => l.trim()).slice(0, 6) : [];
   const [file, setFile]     = useState(initFile);
   const [preview, setPreview] = useState(initPreview);
-  const [taskId, setTaskId] = useState(null);
+  const [, setTaskId] = useState(null);
   const [logs, setLogs]     = useState([]);
+  const [rejected, setRejected] = useState([]);
   const [status, setStatus] = useState('idle'); // idle | running | done | error
   const [serverOk,  setServerOk]  = useState(null);
 
@@ -233,8 +453,6 @@ function BonusCard({ type, onFileLoaded, initialFile }) {
   React.useEffect(() => {
     if (initialFile) onFileLoaded?.(type.id, initialFile);
   }, []); // eslint-disable-line
-  const [chromeCdp, setChromeCdp] = useState(null); // true=ok, false=non, null=check en cours
-  const [chromeLaunching, setChromeLaunching] = useState(false);
   const pollRef = useRef(null);
 
   // Vérifier le serveur au montage
@@ -261,6 +479,7 @@ function BonusCard({ type, onFileLoaded, initialFile }) {
         const r = await fetch(`${SERVER}/task/${tid}`);
         const data = await r.json();
         setLogs([...data.logs]);
+        setRejected(data.rejected || []);
         if (data.done) {
           clearInterval(pollRef.current);
           setStatus(data.status === 'done' ? 'done' : 'error');
@@ -273,6 +492,7 @@ function BonusCard({ type, onFileLoaded, initialFile }) {
     if (!file) return;
     setStatus('running');
     setLogs([]);
+    setRejected([]);
     try {
       let endpoint, body;
       if (type.id === 'casino') {
@@ -302,7 +522,7 @@ function BonusCard({ type, onFileLoaded, initialFile }) {
   const reset = () => {
     clearInterval(pollRef.current);
     setFile(null); setPreview([]); setTaskId(null);
-    setLogs([]); setStatus('idle');
+    setLogs([]); setRejected([]); setStatus('idle');
     onFileLoaded?.(type.id, null); // Retirer de loadedFiles du parent
   };
 
@@ -385,6 +605,7 @@ function BonusCard({ type, onFileLoaded, initialFile }) {
           {logs.map((l, i) => <LogLine key={i} entry={l}/>)}
         </div>
       )}
+      {status === 'done' && <RejectedReport rejected={rejected}/>}
 
       {/* Boutons */}
       <div style={{ display:'flex', gap:8 }}>
@@ -407,7 +628,7 @@ function BonusCard({ type, onFileLoaded, initialFile }) {
         )}
         {status === 'done' && (
           <div style={{ display:'flex', gap:6, flex:1 }}>
-            <button onClick={() => { setStatus('idle'); setLogs([]); setTaskId(null); }} style={{
+            <button onClick={() => { setStatus('idle'); setLogs([]); setRejected([]); setTaskId(null); }} style={{
               flex:1, padding:'8px 0', borderRadius:8, border:'none', cursor:'pointer',
               background:'rgba(52,211,153,.15)', color:'#34D399', fontWeight:700, fontSize:13,
             }}>
@@ -445,6 +666,7 @@ function BonusCard({ type, onFileLoaded, initialFile }) {
 export default function BonusAutoPage() {
   const [serverOk,  setServerOk]  = useState(null);
   const [chromeCdp, setChromeCdp] = useState(null); // true=ok, false=non, null=check en cours
+  const [backofficeTab, setBackofficeTab] = useState(null); // true=onglet backoffice trouvé, false=non, null=check en cours
   const [chromeLaunching, setChromeLaunching] = useState(false);
   const [loadedFiles,  setLoadedFiles]  = useState({});
   const [removedFiles, setRemovedFiles] = useState({}); // fichiers retirés manuellement
@@ -454,6 +676,7 @@ export default function BonusAutoPage() {
   const [batchTaskId,   setBatchTaskId]   = useState(null);
   const [batchLogs,     setBatchLogs]     = useState([]);
   const [batchProgress, setBatchProgress] = useState(null);
+  const [batchRejected, setBatchRejected] = useState([]);
   const batchPollRef = React.useRef(null);
 
   // Lire le transfert depuis ResultPage (sessionStorage + event)
@@ -487,8 +710,12 @@ export default function BonusAutoPage() {
   useEffect(() => {
     const check = () => fetch(`${SERVER}/status`)
       .then(r => r.json())
-      .then(d => { setServerOk(true); setChromeCdp(d.chrome_cdp === true); })
-      .catch(() => { setServerOk(false); setChromeCdp(false); });
+      .then(d => {
+        setServerOk(true);
+        setChromeCdp(d.chrome_cdp === true);
+        setBackofficeTab(d.backoffice_tab === true);
+      })
+      .catch(() => { setServerOk(false); setChromeCdp(false); setBackofficeTab(false); });
     check();
     const interval = setInterval(check, 5000);
     return () => clearInterval(interval);
@@ -501,6 +728,7 @@ export default function BonusAutoPage() {
       const d = await r.json();
       if (d.ok) {
         setChromeCdp(true);
+        setBackofficeTab(true);
         alert('✅ ' + d.msg + '\n\nConnecte-toi au backoffice dans Chrome si pas déjà fait.');
       } else {
         alert('❌ ' + d.msg);
@@ -541,6 +769,7 @@ export default function BonusAutoPage() {
         ]);
         setBatchLogs([...tr.logs]);
         setBatchProgress({ current: sr.current, total: sr.total, results: sr.results || [] });
+        setBatchRejected(sr.rejected || []);
         if (tr.done) {
           clearInterval(batchPollRef.current);
           setBatchStatus(tr.status);
@@ -553,6 +782,7 @@ export default function BonusAutoPage() {
     if (batchPollRef.current) clearInterval(batchPollRef.current);
     setBatchStatus('running');
     setBatchProgress(null);
+    setBatchRejected([]);
     setBatchLogs([{ ts: new Date().toLocaleTimeString(), msg: 'Démarrage envoi séquentiel…', level:'info' }]);
     const body = {};
     if (loadedFiles.casino   && !removedFiles.casino)   body.casino_csv   = loadedFiles.casino;
@@ -620,25 +850,30 @@ export default function BonusAutoPage() {
               {serverOk ? ':5001' : 'hors ligne'}
             </span>
           </div>
-          {/* Statut Chrome CDP + bouton */}
+          {/* Statut Chrome CDP + bouton — trois états : process CDP mort (rouge),
+              process CDP vivant mais AUCUN onglet backoffice ouvert (orange — cas
+              macOS où fermer la fenêtre ne tue pas le process, ce qui provoquait
+              des envois qui échouaient tous silencieusement malgré un badge vert),
+              prêt (vert) */}
           {serverOk && (
             <div style={{
               display:'flex', alignItems:'center', gap:6, padding:'6px 12px',
               borderRadius:8, border:'1px solid var(--border)', background:'var(--bg2)',
             }}>
               <div style={{ width:7, height:7, borderRadius:'50%',
-                background: chromeCdp ? '#34D399' : '#F87171' }}/>
+                background: !chromeCdp ? '#F87171' : backofficeTab ? '#34D399' : '#FBBF24' }}/>
               <span style={{ fontSize:11, fontWeight:600, color:'var(--text)' }}>Chrome</span>
               <span style={{ fontSize:11, color:'var(--muted)' }}>
-                {chromeCdp ? 'CDP actif' : 'non connecté'}
+                {!chromeCdp ? 'non connecté'
+                  : backofficeTab ? 'CDP actif' : 'CDP actif, pas d’onglet backoffice'}
               </span>
-              {!chromeCdp && (
+              {!backofficeTab && (
                 <button onClick={openChromeCdp} disabled={chromeLaunching} style={{
                   fontSize:10, padding:'3px 8px', borderRadius:5, border:'none',
                   cursor: chromeLaunching ? 'wait' : 'pointer',
                   background:'#60A5FA', color:'#fff', fontWeight:700,
                 }}>
-                  {chromeLaunching ? '⏳ Lancement…' : '🚀 Lancer Chrome'}
+                  {chromeLaunching ? '⏳ Lancement…' : chromeCdp ? '🚀 Ouvrir l’onglet backoffice' : '🚀 Lancer Chrome'}
                 </button>
               )}
             </div>
@@ -694,7 +929,7 @@ export default function BonusAutoPage() {
                 alert('✅ Commande copiée !\n\nColle dans Terminal (Cmd+V) puis Entrée.');
               }}
               style={{
-                padding:'7px 14px', borderRadius:7, border:'none', cursor:'pointer',
+                padding:'7px 14px', borderRadius:7, cursor:'pointer',
                 background:'var(--bg)', color:'var(--text)', fontWeight:700, fontSize:11,
                 border:'1px solid var(--border)',
               }}>
@@ -819,6 +1054,7 @@ export default function BonusAutoPage() {
           {batchLogs.map((l,i) => <LogLine key={i} entry={l}/>)}
         </div>
       )}
+      {(batchStatus === 'done' || batchStatus === 'stopped') && <RejectedReport rejected={batchRejected}/>}
 
       {/* Guide */}
       <div style={{
