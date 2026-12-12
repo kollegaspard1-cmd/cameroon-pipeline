@@ -19,40 +19,6 @@ function Sparkline({ data, color, width=60, height=24 }) {
     </svg>
   );
 }
-
-// ── Multi-line chart SVG ─────────────────────────────────────────────────────
-function LineChart({ runs, metric, color, label }) {
-  const W = 100, H = 52;
-  const data = [...runs].reverse().map(r => r.stats?.[metric] ?? 0);
-  if (data.length < 2) return null;
-  const min = 0, max = Math.max(...data, 1);
-  const pts = data.map((v, i) => {
-    const x = (i / (data.length - 1)) * W;
-    const y = H - ((v - min) / (max - min)) * H;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(' ');
-  return (
-    <div style={{ flex:1, minWidth:0 }}>
-      <div style={{ fontSize:10, color:'var(--muted)', marginBottom:4, fontWeight:600, letterSpacing:'.05em' }}>
-        {label}
-      </div>
-      <svg viewBox={`0 0 ${W} ${H}`} style={{ width:'100%', height:52, display:'block', overflow:'visible' }}>
-        <polyline points={pts} fill="none" stroke={color} strokeWidth="2"
-          strokeLinecap="round" strokeLinejoin="round"/>
-        {data.map((v, i) => {
-          const x = (i / (data.length - 1)) * W;
-          const y = H - ((v - min) / (max - min)) * H;
-          return <circle key={i} cx={x.toFixed(1)} cy={y.toFixed(1)} r="2" fill={color}/>;
-        })}
-      </svg>
-      <div style={{ display:'flex', justifyContent:'space-between', fontSize:9, color:'var(--muted)', marginTop:2 }}>
-        <span>{data[0]}</span>
-        <span style={{ color, fontWeight:700 }}>{data[data.length-1]}</span>
-      </div>
-    </div>
-  );
-}
-
 // ── Big chart (players 30 days) ───────────────────────────────────────────────
 function BigChart({ runs }) {
   const W = 800, H = 160, PAD = { top:16, right:16, bottom:32, left:44 };

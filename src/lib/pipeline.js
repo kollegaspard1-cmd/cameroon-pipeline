@@ -17,16 +17,6 @@ function roundWithRules(val, rules, maxVal = null) {
   return maxVal ? Math.min(rounded, maxVal) : rounded;
 }
 
-function roundSport(val) {
-  if (val == null || isNaN(val)) return null;
-  return val < 1000 ? floorMultiple(val, 100) : floorMultiple(val, 500);
-}
-
-function roundMix(val) {
-  if (val == null || isNaN(val)) return null;
-  return val < 1000 ? floorMultiple(val, 100) : floorMultiple(val, 500);
-}
-
 // ─── File readers ────────────────────────────────────────────────────────────
 
 export function readExcelSheets(arrayBuffer) {

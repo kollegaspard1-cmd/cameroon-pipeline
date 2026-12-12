@@ -305,7 +305,6 @@ export default function BetshopMultiPeriodesPage({ onNavigate }) {
   // LISTE DES SALLES PAR PROPRIETAIRE (Firebase) — permet d'analyser n'importe quel propriétaire
   const [propMap,      setPropMap]      = useState(null); // { proprietaire: [salles] }
   const [propLookup,   setPropLookup]   = useState({});   // nrm(salle) -> proprietaire
-  const [listeMeta,    setListeMeta]    = useState(null);
   const [selectedProp, setSelectedProp] = useState('CAMPRESJ');
 
   const log = (msg) => setLogs(p => [...p, msg]);
@@ -317,7 +316,6 @@ export default function BetshopMultiPeriodesPage({ onNavigate }) {
         const res = await loadListe();
         if (res?.propMap && Object.keys(res.propMap).length > 0) {
           setPropMap(res.propMap);
-          setListeMeta(res.meta);
           const plk = {};
           Object.entries(res.propMap).forEach(([prop, shops]) => {
             (Array.isArray(shops)?shops:[]).forEach(s => { if (s) plk[nrmShop(s)] = prop; });

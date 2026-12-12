@@ -8,13 +8,6 @@ const PAGE = 50;
 
 function nv(row, col) { const v = parseFloat(row[col]); return isNaN(v) ? 0 : v; }
 
-function fmt(v) {
-  if (!v && v !== 0) return '—';
-  if (Math.abs(v) >= 1000000) return (v / 1000000).toFixed(1) + 'M';
-  if (Math.abs(v) >= 1000) return (v / 1000).toFixed(0) + 'K';
-  return Math.round(v).toLocaleString();
-}
-
 function parseFile(file) {
   return new Promise((res) => {
     const ext = file.name.split('.').pop().toLowerCase();

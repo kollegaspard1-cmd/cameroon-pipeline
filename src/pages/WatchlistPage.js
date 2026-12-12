@@ -257,7 +257,7 @@ export default function WatchlistPage() {
       target:   def.lmTarget ? rows.reduce((s,r) => s+nv(r,def.lmTarget), 0) : 0,
       watchlist: watchlistRows.length,
     };
-  }, [data, filtered, def, watchlistRows, metric]);
+  }, [data, filtered, def, watchlistRows]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function exportCSV() {
     if (!activeRows.length) return;

@@ -166,16 +166,9 @@ export default function ResultPage({ result }) {
     </p>
   );
 
-  const { stats, outputFiles, campaigns, mtdRows, countryConfig } = result;
+  const { stats, outputFiles, campaigns, countryConfig } = result;
   const currency = countryConfig?.currency || 'XAF';
   const prefix   = countryConfig?.prefix   || 'CM';
-
-  const today = new Date();
-  const dd = String(today.getDate()).padStart(2,'0');
-  const mm = String(today.getMonth()+1).padStart(2,'0');
-  const yy = String(today.getFullYear()).slice(-2);
-  const dailyName = outputFiles.find(f => f.filename.match(/^[A-Z]{2}_Daily_/))?.filename
-    || `${prefix}_Daily_${dd}.${mm}.${yy}.xlsx`;
 
   // Sport groups
   const sportFiles = outputFiles
