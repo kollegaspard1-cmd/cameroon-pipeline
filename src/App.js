@@ -7,11 +7,8 @@ import ResultPage               from './pages/ResultPage';
 import HistoryPage              from './pages/HistoryPage';
 import CampresjPage             from './pages/CampresjPage';
 import CMReportPage             from './pages/CMReportPage';
-import MGMRetentionPage         from './pages/MGMRetentionPage';
 import BetshopMarchesPage       from './pages/BetshopMarchesPage';
 import BetshopMultiPeriodesPage from './pages/BetshopMultiPeriodesPage';
-import RetailReportPage         from './pages/RetailReportPage';
-import WatchlistPage            from './pages/WatchlistPage';
 import BonusAutoPage            from './pages/BonusAutoPage';
 import './App.css';
 
@@ -44,28 +41,6 @@ const NAV = [
       { id: 'betshop-periodes', label: 'Multi-Périodes', icon: '📅' },
     ]
   },
-  {
-    section: 'Retail',
-    items: [
-      { id: 'retail-report', label: 'Cashier & Deposits', icon: '📋' },
-      { id: 'watchlist',     label: 'Watchlist',           icon: '⚠️' },
-    ]
-  },
-  {
-    section: 'Automatisation',
-    items: [
-      { id: 'bonus-sender', label: 'Bonus Sender', icon: '📦' },
-    ]
-  },
-  {
-    section: 'MGM Retention',
-    items: [
-      { id: 'mgm',         label: 'Upload & Bonus', icon: '📁' },
-      { id: 'mgm-sport',   label: 'Sport',          icon: '⚽', sub: true },
-      { id: 'mgm-casino',  label: 'Casino',         icon: '🎰', sub: true },
-      { id: 'mgm-deposit', label: 'Deposit',        icon: '💳', sub: true },
-    ]
-  },
 ];
 
 const TITLES = {
@@ -77,13 +52,6 @@ const TITLES = {
   'campresj':          { title: 'CAMPRESJ',                 sub: 'Objectifs & Réalisation mensuelle' },
   'betshop-marches':   { title: 'Betshop — Par Marché',    sub: 'Fichiers par marché + CAMPRESJ + Global' },
   'betshop-periodes':  { title: 'Betshop — Multi-Périodes', sub: 'Analyse Bimestrielle / Trimestrielle / Semestrielle / Annuelle' },
-  'retail-report':     { title: 'Retail Report',            sub: 'Cashier & Betshop · Deposits & Withdraws by Market' },
-  'watchlist':         { title: 'Watchlist',                sub: 'Bet Performance MTD vs LM vs LY — Shops en retard' },
-  'bonus-sender':      { title: 'Bonus Sender',             sub: 'Envoi automatisé des bonus' },
-  'mgm':               { title: 'MGM · Upload & Bonus',    sub: 'Upload data & bonus validator' },
-  'mgm-sport':         { title: 'MGM · Sport',             sub: 'Players with 0 tickets this month' },
-  'mgm-casino':        { title: 'MGM · Casino',            sub: 'Players with 0 casino payin this month' },
-  'mgm-deposit':       { title: 'MGM · Deposit',           sub: 'Players with 0 deposit this month' },
 };
 
 // ── Barre Langue / Pays (globale) ─────────────────────────────────────────
@@ -137,16 +105,9 @@ export default function App() {
   const [page, setPage]                     = useState('upload');
   const [sidebarOpen, setSidebarOpen]       = useState(false);
   const [pipelineResult, setPipelineResult] = useState(null);
-  const [mgmResults, setMgmResults]         = useState(null);
 
   function handleResult(result) { setPipelineResult(result); setPage('result'); setSidebarOpen(false); }
   const navigate = (p) => { setPage(p); setSidebarOpen(false); };
-  const mgmTab = page.startsWith('mgm-') ? page.replace('mgm-', '') : null;
-  const mgmCounts = {
-    sport:   mgmResults?.sport?.length   || 0,
-    casino:  mgmResults?.casino?.length  || 0,
-    deposit: mgmResults?.deposit?.length || 0,
-  };
 
   return (
     <AppProvider>
@@ -166,18 +127,13 @@ export default function App() {
                 <div className="sidebar-section-label" style={{ marginTop:'1rem', marginBottom:'2px' }}>{group.section}</div>
                 {group.items.map(item => {
                   const disabled = item.requiresResult && !pipelineResult;
-                  const isMgmSub = item.sub;
-                  const cat = item.id.replace('mgm-','');
-                  const count = isMgmSub ? mgmCounts[cat] : null;
                   return (
                     <button key={item.id}
                       className={`nav-btn ${page === item.id ? 'active' : ''}`}
                       onClick={() => !disabled && navigate(item.id)}
-                      disabled={disabled}
-                      style={isMgmSub ? { paddingLeft:28 } : {}}>
-                      <span className="nav-icon" style={isMgmSub?{fontSize:13}:{}}>{item.icon}</span>
-                      <span style={isMgmSub?{fontSize:12}:{}}>{item.label}</span>
-                      {count > 0 && <span className="nav-badge">{count.toLocaleString()}</span>}
+                      disabled={disabled}>
+                      <span className="nav-icon">{item.icon}</span>
+                      <span>{item.label}</span>
                     </button>
                   );
                 })}
@@ -202,13 +158,8 @@ export default function App() {
             {page === 'history'          && <HistoryPage/>}
             {page === 'cmreport'         && <CMReportPage/>}
             {page === 'campresj'         && <CampresjPage/>}
-            {page === 'retail-report'    && <RetailReportPage/>}
-            {page === 'watchlist'        && <WatchlistPage/>}
             {page === 'betshop-marches'  && <BetshopMarchesPage onNavigate={setPage}/>}
             {page === 'betshop-periodes' && <BetshopMultiPeriodesPage onNavigate={setPage}/>}
-            {(page === 'mgm' || page.startsWith('mgm-')) && (
-              <MGMRetentionPage activeTab={mgmTab} onNavigate={setPage} results={mgmResults} onResults={setMgmResults}/>
-            )}
           </main>
         </div>
       </div>
