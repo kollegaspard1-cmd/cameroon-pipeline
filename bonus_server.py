@@ -455,6 +455,24 @@ def click_send_and_confirm(page, task_id, max_loops=25, grace_misses=3):
             if misses_since_confirm >= grace_misses:
                 break
         # avant la 1ère confirmation : on continue de patienter jusqu'à max_loops
+
+    if not confirmed:
+        # Diagnostic : sans ça, "confirmation d'envoi non détectée" ne dit pas si
+        # c'est un vrai bug ou un rejet normal du backoffice (compte inactif/
+        # restreint, déjà vu plusieurs fois et jugé normal par Abel) — on capture
+        # ce qui est réellement affiché au moment de l'échec pour trancher sans
+        # deviner, au lieu de reposer sur un screenshot manuel après coup.
+        try:
+            if _reject_popup_present(page):
+                log(task_id, "ℹ️ Popup de rejet backoffice détecté à cet instant "
+                             "(ex: compte inactif/restreint) — probablement normal, "
+                             "pas un bug : vérifie ce compte côté backoffice", "warn")
+            else:
+                body_text = page.locator("body").inner_text(timeout=2000)[:400]
+                log(task_id, f"🔍 DEBUG état de la page à l'échec : {body_text}", "warn")
+        except Exception as e:
+            log(task_id, f"DEBUG diagnostic échec confirmation : {e}", "warn")
+
     return confirmed
 
 def _reject_popup_present(page):
